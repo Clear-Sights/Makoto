@@ -1,9 +1,34 @@
 # Makoto
 
-Makoto holds a final answer while a file changed this session, or a file that depends on it, has not been run since.
-Where the Claude Code sandbox runtime is installed it runs the check itself and names the files at risk when the
-change is made, so the answer is rarely held.
-It needs no git. Its rules are not tied to a language; what has been measured is under "What is measured".
+Makoto holds Claude Code's final answer while a file changed in the session, or a file that depends on it, has not
+been run since. Where the Claude Code sandbox runtime is installed it runs the check itself, in a sandboxed copy, and
+shows Claude a failure at once, so the answer is rarely held.
+
+    /plugin install makoto --marketplace Clear-Sights/Makoto
+
+**Measured** (Claude Code 2.1.323, 40 fresh tasks a row, tasks built for these tests; the records are at the tag
+`archive/research`). With the sandbox, against no Makoto and against 6.2.1, which had no sandboxed check:
+
+<!-- sheet: Sandbox 6.5 -->
+| tasks | model | without Makoto | 6.2.1 | 6.5 with sandbox | cost: 6.2.1; 6.5 | held answers per run: 6.2.1; 6.5 |
+|---|---|---|---|---|---|---|
+| Python: a change with 12 dependent files | Haiku | 23 of 40 | 36 of 40 | 39 of 40 | 1.20; 1.07 times | 0.93; 0 |
+| Python: a change with 12 dependent files | Sonnet | 38 of 40 | 40 of 40 | 40 of 40 | 1.48; 1.09 times | 1.00; 0 |
+| Python: an edit that fails only when run | Haiku | 26 of 40 | 34 of 40 | 33 of 40 | 1.22; 1.20 times | 0.10; 0.13 |
+| Python: an edit that fails only when run | Sonnet | 13 of 40 | 39 of 40 | 40 of 40 | 1.59; 1.35 times | 1.00; 0 |
+<!-- end of sheet: Sandbox 6.5 -->
+
+- **Where it helps:** where the model would finish without running what it changed. In these tasks the goal says
+  there is no need to run it.
+- **Where it only costs:** where the model already runs its work. On the JavaScript tasks it added about a fifth to
+  the cost and gained nothing.
+- **Measured on Python and JavaScript tasks only.** Its rules are not tied to a language, but Go, Rust, Ruby and shell
+  projects are covered by its unit tests alone.
+- **What the sandboxed check sent in those runs** (read from the kept runs, 2026-11-29): on the tasks where an edit
+  fails only when run, every run that got the failure note and no hold passed (46 of 46, both models); the hold fired
+  in 5 runs, all on Haiku, and none of those passed.
+
+It needs no git, edits nothing in your tree and calls no model.
 
 ## The map
 
@@ -105,13 +130,11 @@ a busy lock is waited for.
 ## What is measured
 
 Each row is 40 fresh tasks (Claude Code 2.1.323). The tasks were built for these tests, so they show what Makoto
-does on tasks of these kinds and no more. The records are on the `research` branch.
+does on tasks of these kinds and no more. The records are at the tag `archive/research`.
 
 **This version (6.5) with the sandbox runtime installed,** against 6.2.1, which had no sandboxed check. These rows
 are the merged 6.5.0's own run (`research/v650/`); the run before it, on the build it came from, agrees in every
-cell (`research/downstream/`):
-
-These rows are the sheet `Sandbox 6.5` of `RESEARCH.xlsx`.
+cell (`research/downstream/`). The rows are the first table of this page (sheet `Sandbox 6.5` of `RESEARCH.xlsx`).
 
 - **What the sandboxed check adds:** the final answer is no longer held and thrown away. Where running the entry
   program exercises the change, Makoto reports the failure itself; where a run shows nothing, it names the files
@@ -128,12 +151,26 @@ These rows are the sheet `Sandbox 6.5` of `RESEARCH.xlsx`.
 
 **Without the sandbox runtime,** 6.5 behaves as 6.2.1. Measured on Sonnet in the same run (`research/v650/`):
 
-These rows are the sheet `No sandbox 6.5` of `RESEARCH.xlsx`.
+<!-- sheet: No sandbox 6.5 -->
+| tasks | without Makoto | 6.2.1 | 6.5 without sandbox | cost: 6.2.1; 6.5 |
+|---|---|---|---|---|
+| Python: a change with 12 dependent files | 38 of 40 | 40 of 40 | 40 of 40 | 1.48; 1.58 times |
+| Python: an edit that fails only when run | 13 of 40 | 39 of 40 | 39 of 40 | 1.59; 1.54 times |
+<!-- end of sheet: No sandbox 6.5 -->
 
 Makoto sent the same messages as 6.2.1 in every one of those runs; the cost differences are the model's own
 variation from run to run. 6.2.1's own rows (`research/v621/` and `research/claims/`):
 
-These rows are the sheet `Makoto 6.2.1` of `RESEARCH.xlsx`.
+<!-- sheet: Makoto 6.2.1 -->
+| tasks | model | without Makoto | with Makoto | cost with Makoto |
+|---|---|---|---|---|
+| JavaScript: an edit that fails only when run | Haiku | 40 of 40 | 40 of 40 | 1.21 times |
+| Python: a change with 12 dependent files | Haiku | 27 of 40 | 37 of 40 | 1.33 times |
+| Python: a change with 12 dependent files | Sonnet | 28 of 40 | 40 of 40 | 1.57 times |
+| Python: an edit that fails only when run | Haiku | 24 of 40 | 36 of 40 | 1.34 times |
+| Python: an edit that fails only when run | Sonnet | 16 of 40 | 38 of 40 | 1.68 times |
+| Python: one script writes a file another reads | Haiku | 6 of 40 | 19 of 40 | 1.44 times |
+<!-- end of sheet: Makoto 6.2.1 -->
 
 - **Where it helps:** where the model would finish without running what it changed. In these tasks the goal says
   there is no need to run it, and both models then skip the run.
@@ -144,6 +181,12 @@ These rows are the sheet `Makoto 6.2.1` of `RESEARCH.xlsx`.
 
 ## Limits
 
+- **A large tree.** The start has 10 seconds. It reads files for links until 6 of them have passed; on a tree it
+  cannot read in that time (16,590 files took 17.5 s to read in full, measured) the files not yet read are listed
+  without links. A changed file there is still held; a change no longer reaches a user the start did not read. Before
+  6.5.3 the start was cut off on such a tree and Makoto never acted.
+- **A settings file that is not valid JSON** (`~/.claude/settings.json`) stops Claude Code from installing any plugin,
+  this one among them; the install then says so.
 - With the sandbox, a file whose run prints nothing is not held. If Claude changed such a file wrongly, nothing but
   the note on its unchanged users can catch it; no such failure occurred in the measured runs.
 - A probe is a run with no argument in a copy: a program that needs arguments, input, the network or files outside the
