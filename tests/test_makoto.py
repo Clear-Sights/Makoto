@@ -44,8 +44,8 @@ def s(request, tmp_path):
 
 
 class Session:
-    def __init__(self, tmp, git, files=None):
-        self.tmp, self.cwd, self.clock, self.env = tmp, tmp / 'work', time.time() - 1000, {}
+    def __init__(self, tmp, git, files=None, env=None):
+        self.tmp, self.cwd, self.clock, self.env = tmp, tmp / 'work', time.time() - 1000, env or {}
         self.real = False  # True: files keep their real modified times
         self.cwd.mkdir()
         for name, text in (files or {}).items():
@@ -114,6 +114,25 @@ def test_linkless_data_without_shebang_or_script_extension_is_not_demanded(s):
 def test_markdown_is_not_demanded(s):
     s.edit('NOTES.md', '# notes\n')
     assert s.stop() == {}
+
+
+def test_a_start_out_of_time_lists_files_without_links_and_still_holds_a_changed_script(tmp_path):
+    """A tree too large to read within the start's time (here the time is none): the start answers, every file is listed,
+    none is read for links. A changed script is held as ever; the reach through a file the start did not read is lost."""
+    files = {'lib.py': 'x = 1\n', 'main.py': 'import lib\n', 'tool': SH}
+    s = Session(tmp_path, False, files, env={'MAKOTO_START_SECONDS': '0'})
+    nodes = json.loads(next((tmp_path / 'state').glob('*.json')).read_text(encoding='utf-8'))['nodes']
+    assert sorted(nodes) == sorted(files)
+    assert not any(node['uses'] or node['quotes'] or node['shebang'] for node in nodes.values())
+    note = s.edit('tool', SH + 'echo 2\n')
+    assert note['hookSpecificOutput']['additionalContext'] == hold(['tool'], ['tool'])
+    assert s.stop() == {'decision': 'block', 'reason': hold(['tool'], ['tool'])}
+    s.sh('./tool')
+    assert s.stop() == {}
+    assert s.edit('lib.py', 'x = 2\n')['hookSpecificOutput']['additionalContext'] == hold(['lib.py'], ['lib.py'])  # main.py was not read
+    (tmp_path / 'read').mkdir()
+    read = Session(tmp_path / 'read', False, files)  # the same tree, read in time: the change reaches main.py
+    assert read.edit('lib.py', 'x = 2\n')['hookSpecificOutput']['additionalContext'] == hold(['lib.py', 'main.py'], ['main.py'])
 
 
 def test_width_n_module_with_three_users(tmp_path):
