@@ -69,7 +69,7 @@ SKIP_DIRS = frozenset(('.git', 'node_modules', '__pycache__', '.venv', 'venv')) 
 
 RUNTIMES = re.compile(r'(?:python[\d.]*|pypy\d*|node|nodejs|deno|bun|ruby|perl|php|lua|Rscript|java|dotnet|make|gmake|'
                       r'pytest|py\.test|jest|vitest|mocha|tox|sh|bash|zsh|fish|pwsh|tclsh[\d.]*)\Z')
-TESTERS = re.compile(r'(?:make|gmake|pytest|py\.test|jest|vitest|mocha|tox|rspec|phpunit|ctest)\Z')
+TESTERS = re.compile(r'(?:make|gmake|pytest|py\.test|jest|vitest|mocha|tox)\Z')
 SUBCOMMANDS = {'go': ('run', 'test'), 'cargo': ('run', 'test'), 'npm': ('run', 'test', 'start'),
                'yarn': ('run', 'test', 'start'), 'pnpm': ('run', 'test', 'start')}
 WRAPPERS = frozenset('time nohup exec sudo command env stdbuf nice npx'.split())
