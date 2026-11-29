@@ -51,6 +51,8 @@ except ImportError:  # Windows
 
 STATE_DIR = '~/.claude/makoto2_state'
 LOCK_SECONDS = 3.0
+START_SECONDS = 6.0  # of the 10 the start is given (hooks.json): files not read for links by then are listed without links
+BEGAN = time.monotonic()
 MAX_FILES = 20000
 MAX_READ = 262144
 MAX_BYTES = 50 * 1024 * 1024
@@ -67,7 +69,7 @@ SKIP_DIRS = frozenset(('.git', 'node_modules', '__pycache__', '.venv', 'venv')) 
 
 RUNTIMES = re.compile(r'(?:python[\d.]*|pypy\d*|node|nodejs|deno|bun|ruby|perl|php|lua|Rscript|java|dotnet|make|gmake|'
                       r'pytest|py\.test|jest|vitest|mocha|tox|sh|bash|zsh|fish|pwsh|tclsh[\d.]*)\Z')
-TESTERS = re.compile(r'(?:make|gmake|pytest|py\.test|jest|vitest|mocha|tox|rspec|phpunit|ctest)\Z')
+TESTERS = re.compile(r'(?:make|gmake|pytest|py\.test|jest|vitest|mocha|tox)\Z')
 SUBCOMMANDS = {'go': ('run', 'test'), 'cargo': ('run', 'test'), 'npm': ('run', 'test', 'start'),
                'yarn': ('run', 'test', 'start'), 'pnpm': ('run', 'test', 'start')}
 WRAPPERS = frozenset('time nohup exec sudo command env stdbuf nice npx'.split())
@@ -255,13 +257,18 @@ def scan(path):
 
 
 def refresh(state, files, begin=False):
-    """The map for the files now: nodes kept, new files added (changed from the start), links read again for changed files."""
+    """The map for the files now: nodes kept, new files added (changed from the start), links read again for changed files.
+    At the start, files are read for links only until START_SECONDS have passed since the hook began: on a tree too large
+    to read in that time the rest are listed without links, so a changed file is still held and only the reach through
+    the unread files is lost."""
+    late = BEGAN + float(os.environ.get('MAKOTO_START_SECONDS', START_SECONDS)) if begin else float('inf')
     old, state['nodes'] = state['nodes'], {}
     for rel, stat in files.items():
         node = old.get(rel) or {'start': stat if begin else None, 'ran': 0, 'failed': False, 'noted': False, 'named': False, 'hash': ''}
         state['nodes'][rel] = node
         if begin or stat != node['start']:
-            node.update(scan(os.path.join(state['root'], rel)))
+            node.update(scan(os.path.join(state['root'], rel)) if time.monotonic() < late
+                        else {'shebang': False, 'uses': [], 'quotes': [], 'writes': []})
 
 
 def close(seeds, edges):
