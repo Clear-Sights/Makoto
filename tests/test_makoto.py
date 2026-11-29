@@ -1,13 +1,14 @@
 """Makoto, end to end through the hooks.json command (one subprocess per hook event), on real temp directories."""
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-SRT = Path(os.environ.get('MAKOTO_SRT_TEST') or '/tmp/claude-0/-home-user/a404ef3c-b256-5c21-a29c-bd27a2f29734/scratchpad/srt/node_modules/.bin/srt')
+SRT = Path(os.environ.get('MAKOTO_SRT_TEST') or shutil.which('srt') or 'srt-is-not-installed')  # the sandbox tests run wherever srt is on the path
 PLUGIN = Path(__file__).resolve().parents[1] / 'plugin'
 HOOKS = json.loads((PLUGIN / 'hooks.json').read_text(encoding='utf-8'))['hooks']
 SH = '#!/bin/sh\necho 1\n'
