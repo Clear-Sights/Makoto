@@ -399,6 +399,29 @@ def test_a_failing_test_file_waits_for_the_final_answer(tmp_path):
     assert held['decision'] == 'block' and 'AssertionError' in held['reason']
 
 
+@needs_srt
+def test_the_note_says_what_went_wrong_and_only_what_the_change_made_it_say(tmp_path):
+    s = probing(tmp_path, {'main.py': 'print("loading the table")\nprint("done")\n'})
+    for words in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base']):
+        subprocess.run(['git', *words], cwd=s.cwd, check=True)
+    shutil.rmtree(tmp_path / 'state')
+    s.send('SessionStart')
+    note = context(s.edit('main.py', 'print("loading the table")\nraise ValueError("no column named size")\n'))
+    assert 'ValueError: no column named size' in note and 'exit 1, 0 before the change' in note
+    assert 'loading the table' not in note
+
+
+@needs_srt
+def test_a_slow_program_the_change_breaks_is_heard_at_the_final_answer(tmp_path):
+    """A repository's own tests take longer than a tool call's probe: the final answer's probe waits for them."""
+    after_a_tool = max(h['timeout'] for h in json.loads((PLUGIN / 'hooks.json').read_text())['hooks']['PostToolUse'][0]['hooks'])
+    slow = 'import time\nimport lib\ntime.sleep(%d)\nassert lib.x == 1\n' % (after_a_tool + 1)
+    s = probing(tmp_path, {'lib.py': 'x = 1\n', 'test_lib.py': slow})
+    assert s.edit('lib.py', 'x = 2\n') == {}
+    held = s.stop()
+    assert held['decision'] == 'block' and 'AssertionError' in held['reason']
+
+
 # ---------------------------------------------------------------- recorded runs: the shims
 
 def test_session_start_puts_the_shims_first_on_the_path_of_every_command(tmp_path):

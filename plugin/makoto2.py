@@ -57,8 +57,6 @@ BEGAN = time.monotonic()
 MAX_FILES = 20000
 MAX_READ = 262144
 MAX_BYTES = 50 * 1024 * 1024
-PROBE_SECONDS = 8
-TAIL = 15
 DISABLE = 'claude plugin disable makoto'
 FINAL = ('Stop', 'SubagentStop')
 HANDLED = FINAL + ('PostToolUse', 'PostToolUseFailure', 'SessionStart', 'UserPromptSubmit')
@@ -329,10 +327,17 @@ def command(name, copy, rel):
     return 'PYTHONPATH=%s %s %s' % (shlex.quote(os.pathsep.join(above)), runner, path)
 
 
-def sandboxed(srt, root, fill, here, programs):
+def budget(name):
+    """Seconds for each sandboxed run at hook NAME: a third of the time hooks.json gives that hook (copy the tree, run
+    it, run the tree as it was), so the hook's own timeout is the one number."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hooks.json')) as stream:
+        return min(h.get('timeout', 60) for g in json.load(stream)['hooks'][name] for h in g['hooks']) / 3
+
+
+def sandboxed(srt, root, fill, here, programs, seconds):
     """{entry program: (exit code, output)} of one srt call running the programs, each with no argument, in a temporary
     copy named as the tree is, filled by fill(copy): no network, writes only in the copy and its own home and temporary
-    folders, CI set, PROBE_SECONDS in all. A program that did not end gives no result."""
+    folders, CI set, SECONDS in all. A program that did not end gives no result."""
     token, order, results = uuid.uuid4().hex, list(programs), {}
     top = tempfile.mkdtemp(prefix='makoto-')
     copy, home, scratch = (os.path.join(top, n) for n in (os.path.basename(root.rstrip(os.sep)) or 'tree', 'home', 'tmp'))
@@ -354,7 +359,7 @@ def sandboxed(srt, root, fill, here, programs):
                                  env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': home, 'CI': 'true',
                                       'LANG': os.environ.get('LANG', 'C.UTF-8')})
         try:
-            out = child.communicate(timeout=PROBE_SECONDS)[0]
+            out = child.communicate(timeout=seconds)[0]
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             out = child.communicate()[0]
@@ -385,7 +390,7 @@ def base_of(root):
     return (made.stdout.strip() or head.stdout.strip()) if made.returncode == 0 and head.returncode == 0 else None
 
 
-def probe(state, files, cwd, entries, quiet):
+def probe(state, files, cwd, entries, quiet, seconds):
     """Run the entry programs that can be probed in one srt call, in a temporary copy of the tree. A pass stamps the nodes
     it reached, and the nodes of a pass that printed nothing are added to quiet: their run showed nothing of the change.
     Returns {entry program: last lines of its output} for the failures the change made: a program that fails with the
@@ -412,10 +417,10 @@ def probe(state, files, cwd, entries, quiet):
         subprocess.run(['tar', '-x', '-C', copy], input=archive, check=True, timeout=60)
 
     try:
-        results = sandboxed(srt, root, now, here, programs)
+        results = sandboxed(srt, root, now, here, programs, seconds)
         same = listing(root) == files
         bad = {e for e in results if broke(results[e])}
-        before = sandboxed(srt, root, found, here, {e: programs[e] for e in bad}) if bad and state.get('base') else {}
+        before = sandboxed(srt, root, found, here, {e: programs[e] for e in bad}, seconds) if bad and state.get('base') else {}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return {}
     if not same:
@@ -426,12 +431,27 @@ def probe(state, files, cwd, entries, quiet):
                 nodes[rel].update(ran=start, failed=False)
             if not result[1].strip():  # Makoto does not ask the model for a run it has seen show nothing: downstream() names the files
                 quiet.update(reach[e])
-    return {e: '\n'.join(results[e][1].splitlines()[-TAIL:]) for e in sorted(bad)
+    return {e: what_went_wrong(results[e], before.get(e)) for e in sorted(bad)
             if before.get(e) != results[e]}  # the same exit and output before the change: not the change's failure
 
 
+def what_went_wrong(after, before):
+    """What the change made the run say: its exit, and each line of its output the run of the tree as it was did not
+    give (all of it when that run gave no result)."""
+    left = list(before[1].splitlines()) if before else []
+    new = []
+    for line in after[1].splitlines():
+        if line in left:
+            left.remove(line)
+        elif line.strip():
+            new.append(line)
+    was = '' if before is None else ', %d before the change' % before[0]
+    return 'exit %d%s; %s:\n%s' % (after[0], was, 'what its output says that it did not before' if before else
+                                    'its output', '\n'.join(new))
+
+
 def failures(bad, entries):
-    return ''.join('\nA run of %s in a sandboxed copy failed; the last %d lines of its output:\n%s' % (e, TAIL, bad[e])
+    return ''.join('\nA run of %s in a sandboxed copy failed: %s' % (e, bad[e])
                    for e in entries if e in bad) + ('\n(run in a sandbox with no network)' if bad else '')
 
 
@@ -448,7 +468,7 @@ def record(state, event):
     refresh(state, files)
     credit(state, files)
     unchecked, entries = sets(state, files)
-    bad = probe(state, files, event.get('cwd') or root, entries, set()) if unchecked else {}
+    bad = probe(state, files, event.get('cwd') or root, entries, set(), budget('PostToolUse')) if unchecked else {}
     nodes = state['nodes']
     # A failing test waits for the final answer: mid-change it states what the code did before the change.
     new = [e for e in entries if e in bad and not TESTS.search(e.lower())
@@ -484,7 +504,7 @@ def respond(event, config):
             refresh(state, files := listing(state['root']))
             credit(state, files)
             unchecked, entries = sets(state, files)
-            bad = probe(state, files, event.get('cwd') or state['root'], entries, set()) if unchecked else {}
+            bad = probe(state, files, event.get('cwd') or state['root'], entries, set(), budget(name)) if unchecked else {}
             unchecked, entries = sets(state, files)
             save(path, state)
             return {'decision': 'block', 'reason': failures(bad, entries).lstrip('\n')} if bad else {}

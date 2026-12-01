@@ -89,8 +89,9 @@ It never blocks the user's prompt or session start, edits nothing in your tree a
 programs it runs are the probes below. Its only other block is an error in Makoto itself (unreadable input, state lock
 busy, unwritable state), which names the error and the one way out.
 
-When Makoto has run the program itself and it failed, the message also carries the last 15 lines of the output and
-ends `(run in a sandbox with no network)`.
+When Makoto has run the program itself and it failed, the message also says what went wrong: the exit, and each line
+of the output the same program did not give on the tree as it was before the change (all of the output when that run
+gave nothing to compare). It ends `(run in a sandbox with no network)`.
 
 ## Makoto runs the check itself
 
@@ -101,7 +102,8 @@ the check instead of asking Claude to:
 - **What it runs:** every entry program the message names (a file nothing else depends on) that a known interpreter
   (python3, node, ruby, perl, php, sh, bash; by extension or `#!` line) runs with no argument, whatever it imports.
   Programs run in the same relative directory as the session, in order, with input closed, and all of them together
-  get 8 seconds.
+  get a third of the time `hooks.json` gives the hook (after a tool call 20 seconds, at the final answer 600, since a
+  repository's own tests take minutes): one number, the hook's own timeout.
 - **In which sandbox:** one `srt` call, in a temporary copy of the tree (at most 20,000 files and 50 MB), deleted
   afterwards. The sandbox allows no network and no write outside the copy, so a probe cannot change your files or send
   anything out. The settings file it uses is deleted too.
@@ -112,7 +114,7 @@ the check instead of asking Claude to:
   itself changed, and is unchecked or only silently run is named once, with the changed files it uses:
   `Not changed, but uses a changed file: app/rollup.py (app/core.py). Check each against the change.`
   Measured, every failure of this kind was such a file, and the note replaces the held final answer.
-- **A fail** puts the output's last 15 lines in the message, ending `(run in a sandbox with no network)`: as a note
+- **A fail** puts what went wrong in the message (the exit, and the output lines the run did not give before the change), ending `(run in a sandbox with no network)`: as a note
   after any tool call, once per distinct output, and in the hold at the final answer. **A failing test file** is
   reported only at the final answer: while a change is in progress, a test states what the code did before it.
   A program that needs the network (or anything else the sandbox blocks) fails there and is reported the same way.
