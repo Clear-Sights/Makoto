@@ -1,8 +1,13 @@
 # Makoto
 
-Makoto holds Claude Code's final answer while a file changed in the session, or a file that depends on it, has not
-been run since. Where the Claude Code sandbox runtime is installed it runs the check itself, in a sandboxed copy, and
-shows Claude a failure at once, so the answer is rarely held.
+Makoto 7 speaks only when a change breaks a program. It runs the programs a change reaches itself, in a sandboxed
+copy, and tells Claude only when one fails because of the change, with the failure's output; that failure also holds
+the final answer until fixed. Otherwise it says nothing. Nothing Claude runs or prints is taken on its word: small
+shims in front of each interpreter record every program that really ran and how it ended, and a run they saw end
+cleanly after the last change is not run again. Linux only; on any other system Makoto does nothing.
+
+**Version 7 is under test** against 6.6.0 and no Makoto; the measurements below are of 6.5, which also sent a note
+on every unrun change and held the final answer without a failure.
 
     /plugin install makoto --marketplace Clear-Sights/Makoto
 

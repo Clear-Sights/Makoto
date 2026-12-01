@@ -4,8 +4,8 @@ Live entry: cd "${CLAUDE_PLUGIN_ROOT}" && python3 -m makoto2 (hooks.json): one n
 on stdin, one JSON response on stdout. Hooks: SessionStart, UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop,
 SubagentStop.
 
-State per session (one JSON file under a lock in MAKOTO_STATE_DIR): the map and the base (the commit that holds the tree as
-the session found it, None outside git), and nothing else. One node per file under
+State per session (one JSON file under a lock in MAKOTO_STATE_DIR): the map, the base (the commit that holds the tree as
+the session found it, None outside git) and where the shims' log of recorded runs is read up to, and nothing else. One node per file under
 the cwd: its size and mtime at session start, the start time of the last successful run that reached it, a failed flag,
 a noted flag (an entry program an earlier note named), and the names its text gives for links. Links, from a file to a file it depends on: uses (import-style
 lines: import, from, require, include, use, source, load), reads (a quoted string naming a project file by relative
@@ -234,6 +234,59 @@ def lookup(nodes):
     return links, users, {x for pair in tied for x in pair}
 
 
+SHIM = """#!/bin/sh
+# Makoto: records that this run began and how it ended, then is the real %(name)s.
+printf 'start\\t%%s\\t%%s\\t%%s\\t%%s\\n' "$$" "$(date +%%s%%N)" "$PWD" "$*" >> %(log)s
+%(real)s "$@"
+status=$?
+printf 'end\\t%%s\\t%%s\\n' "$$" "$status" >> %(log)s
+exit $status
+"""
+
+
+def shims(state, folder):
+    """At session start: a shim for each known interpreter, first on the PATH of every command the session runs
+    (through CLAUDE_ENV_FILE), so each run of a program, nested ones included, is recorded with its exit status."""
+    os.makedirs(folder, exist_ok=True)
+    log = os.path.join(folder, 'shim.log')
+    for name in sorted(set(INTERPRETERS.values()) | {'python'}):
+        real = shutil.which(name)
+        if real and os.path.dirname(real) != folder:
+            path = os.path.join(folder, name)
+            with open(path, 'w') as stream:
+                stream.write(SHIM % {'name': name, 'log': shlex.quote(log), 'real': shlex.quote(real)})
+            os.chmod(path, 0o755)
+    env = os.environ.get('CLAUDE_ENV_FILE')
+    if env:
+        with open(env, 'a') as stream:
+            stream.write('export PATH=%s:"$PATH"\n' % shlex.quote(folder))
+    state['log'], state['log_at'] = log, 0
+
+
+def credit(state, files):
+    """Stamp the nodes each recorded run reached that ended with exit 0: the run itself, not anything the model said."""
+    log, nodes = state.get('log'), state['nodes']
+    if not log or not os.path.exists(log):
+        return
+    with open(log, errors='replace') as stream:
+        stream.seek(state.get('log_at', 0))
+        lines = stream.read().splitlines()
+        state['log_at'] = stream.tell()
+    began, links = {}, lookup(nodes)[0]
+    for line in lines:
+        part = line.split('\t')
+        if part[0] == 'start' and len(part) == 5:
+            began[part[1]] = (int(part[2]), part[3], part[4].split())
+        elif part[0] == 'end' and len(part) == 3 and part[1] in began and part[2] == '0':
+            at, cwd, argv = began.pop(part[1])
+            for word in argv[:2]:
+                rel = os.path.relpath(os.path.join(cwd, word), state['root']).replace(os.sep, '/')
+                if rel in files:
+                    for reached in close({rel}, links):
+                        nodes[reached]['ran'] = max(nodes[reached]['ran'], at)
+                    break
+
+
 def sets(state, files):
     """(unchecked, entries); no line here tests the size of a set."""
     nodes = state['nodes']
@@ -393,6 +446,7 @@ def record(state, event):
     root = state['root']
     files = listing(root)
     refresh(state, files)
+    credit(state, files)
     unchecked, entries = sets(state, files)
     bad = probe(state, files, event.get('cwd') or root, entries, set()) if unchecked else {}
     nodes = state['nodes']
@@ -406,7 +460,7 @@ def record(state, event):
 
 def respond(event, config):
     name = event.get('hook_event_name')
-    if name not in HANDLED:
+    if name not in HANDLED or not sys.platform.startswith('linux'):  # Linux only: one mechanism, no second path
         return {}
     if not isinstance(event.get('session_id'), str) or not event['session_id']:
         raise ValueError('missing session identity')
@@ -418,6 +472,7 @@ def respond(event, config):
                 root = event.get('cwd') or os.getcwd()
                 state = {'root': root, 'nodes': {}, 'base': base_of(root)}
                 refresh(state, listing(root), begin=True)
+                shims(state, path + '.shims')
             state['last'] = time.time_ns()
             save(path, state)
             return {}
@@ -427,6 +482,7 @@ def respond(event, config):
             if event.get('stop_hook_active'):
                 return {}
             refresh(state, files := listing(state['root']))
+            credit(state, files)
             unchecked, entries = sets(state, files)
             bad = probe(state, files, event.get('cwd') or state['root'], entries, set()) if unchecked else {}
             unchecked, entries = sets(state, files)

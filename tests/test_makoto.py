@@ -213,7 +213,7 @@ def test_state_holds_a_map_and_no_list_of_runs_reads_notes_or_unpaid_files(tmp_p
     s.sh('python3 writer.py')
     text = state_file(tmp_path).read_text(encoding='utf-8')
     state = json.loads(text)
-    assert set(state) == {'root', 'nodes', 'last', 'base'}
+    assert set(state) == {'root', 'nodes', 'last', 'base', 'log', 'log_at'}
     assert set(state['nodes']['reader.py']) == {'start', 'ran', 'failed', 'noted', 'named', 'hash', 'shebang', 'uses', 'quotes', 'writes'}
     for word in ('runs', 'reads', 'notes', 'unpaid'):
         assert word not in text
@@ -397,3 +397,53 @@ def test_a_failing_test_file_waits_for_the_final_answer(tmp_path):
     assert s.edit('lib.py', 'x = 2\n') == {}
     held = s.stop()
     assert held['decision'] == 'block' and 'AssertionError' in held['reason']
+
+
+# ---------------------------------------------------------------- recorded runs: the shims
+
+def test_session_start_puts_the_shims_first_on_the_path_of_every_command(tmp_path):
+    env = tmp_path / 'env'
+    env.write_text('')
+    s = Session(tmp_path, False, {'main.py': 'print(1)\n'}, env={'CLAUDE_ENV_FILE': str(env)})
+    line = env.read_text()
+    assert line.startswith('export PATH=') and line.rstrip().endswith(':"$PATH"')
+    folder = line.split('=', 1)[1].split(':', 1)[0].strip("'")
+    assert os.access(os.path.join(folder, 'python3'), os.X_OK)
+    run = subprocess.run(['python3', 'main.py'], cwd=s.cwd, capture_output=True, text=True,
+                         env=dict(os.environ, PATH=folder + ':' + os.environ['PATH']))
+    assert run.stdout == '1\n'
+    log = open(os.path.join(folder, 'shim.log')).read().splitlines()
+    assert log[0].split('\t')[0] == 'start' and log[0].endswith('main.py') and log[1].split('\t')[::2] == ['end', '0']
+
+
+def counting_srt(tmp_path):
+    """A stand-in for srt that only counts its calls."""
+    fake = tmp_path / 'srt'
+    fake.write_text('#!/bin/sh\necho called >> %s\nexit 1\n' % (tmp_path / 'srt-calls'))
+    fake.chmod(0o755)
+    return fake
+
+
+def test_a_run_the_shims_saw_pass_is_not_run_again(tmp_path):
+    env = tmp_path / 'env'
+    env.write_text('')
+    s = Session(tmp_path, False, {'main.py': 'print(1)\n'},
+                env={'CLAUDE_ENV_FILE': str(env), 'MAKOTO_SRT': str(counting_srt(tmp_path))})
+    s.real = True
+    folder = env.read_text().split('=', 1)[1].split(':', 1)[0].strip("'")
+    s.put('main.py', 'print(2)\n')
+    subprocess.run(['python3', 'main.py'], cwd=s.cwd, capture_output=True,
+                   env=dict(os.environ, PATH=folder + ':' + os.environ['PATH']))
+    assert s.call('Bash', {'command': 'anything'}) == {}
+    assert not (tmp_path / 'srt-calls').exists()
+
+
+def test_a_change_no_run_covered_is_run_by_makoto(tmp_path):
+    env = tmp_path / 'env'
+    env.write_text('')
+    s = Session(tmp_path, False, {'main.py': 'print(1)\n'},
+                env={'CLAUDE_ENV_FILE': str(env), 'MAKOTO_SRT': str(counting_srt(tmp_path))})
+    s.real = True
+    s.put('main.py', 'print(2)\n')
+    s.call('Bash', {'command': 'anything'})
+    assert (tmp_path / 'srt-calls').exists()
