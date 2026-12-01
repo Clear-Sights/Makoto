@@ -60,24 +60,14 @@ MAX_BYTES = 50 * 1024 * 1024
 PROBE_SECONDS = 8
 TAIL = 15
 DISABLE = 'claude plugin disable makoto'
-MESSAGE = 'Not run since a change: %s. Run %s and read the output.'
-DOWNSTREAM = 'Not changed, but uses a changed file: %s. Check each against the change.'
 FINAL = ('Stop', 'SubagentStop')
 HANDLED = FINAL + ('PostToolUse', 'PostToolUseFailure', 'SessionStart', 'UserPromptSubmit')
 INTERPRETERS = {'.py': 'python3', '.js': 'node', '.mjs': 'node', '.cjs': 'node', '.rb': 'ruby', '.pl': 'perl',
                 '.php': 'php', '.sh': 'sh', '.bash': 'bash'}
 SKIP_DIRS = frozenset(('.git', 'node_modules', '__pycache__', '.venv', 'venv'))  # other build output: only when git ignores it
 
-RUNTIMES = re.compile(r'(?:python[\d.]*|pypy\d*|node|nodejs|deno|bun|ruby|perl|php|lua|Rscript|java|dotnet|make|gmake|'
-                      r'pytest|py\.test|jest|vitest|mocha|tox|sh|bash|zsh|fish|pwsh|tclsh[\d.]*)\Z')
-TESTERS = re.compile(r'(?:make|gmake|pytest|py\.test|jest|vitest|mocha|tox)\Z')
-SUBCOMMANDS = {'go': ('run', 'test'), 'cargo': ('run', 'test'), 'npm': ('run', 'test', 'start'),
-               'yarn': ('run', 'test', 'start'), 'pnpm': ('run', 'test', 'start')}
-WRAPPERS = frozenset('time nohup exec sudo command env stdbuf nice npx'.split())
-SEPARATORS = frozenset(('&&', '||', ';', '|', '|&', '&', '(', ')', ';;', '{', '}'))
 ERROR = re.compile(r'Traceback \(most recent call last\)|^[\w.]+(?:Error|Exception):|\bexit(?:=|\s+code\s+)0*[1-9]|'
                    r'\bFAILED\b|panic:|command not found|No such file or directory', re.M)
-HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)', re.S)
 KEYWORDS = r'(?:import|from|use|include(?:_once)?|require(?:_once|_relative)?|source|load)'
 IMPORT = re.compile(r'^[ \t]*#?[ \t]*' + KEYWORDS + r'\b(.*)|\b' + KEYWORDS + r'\b[ \t]*\(?[ \t]*([\'"][^\'"\n]+[\'"])', re.M)
 QUOTED = re.compile(r'[\'"]([^\'"\s]+\.\w+)[\'"]')
@@ -95,71 +85,6 @@ NOISE = frozenset(('import', 'as', 'from', 'static', 'crate', 'self', 'super', '
 
 # ---------------------------------------------------------------- shell
 
-def segments(command):
-    """Split a command into (argv, redirect targets) in order; static text only, never evaluated."""
-    command = HEREDOC.sub(lambda m: m.group(0).split('\n', 1)[0], command).replace('\n', ' ; ')
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        tokens = command.split()
-    result, argv, targets, i = [], [], [], 0
-    while i < len(tokens):
-        token = tokens[i]
-        if token in SEPARATORS:
-            if argv or targets:
-                result.append((argv, targets))
-            argv, targets = [], []
-        elif token.startswith(('>', '&>')):
-            if token in ('>', '>>', '>|', '&>') and i + 1 < len(tokens):
-                targets.append(tokens[i + 1])
-                i += 1
-            elif token.startswith('>&') and len(token) == 2:
-                i += 1  # 2>&1: a descriptor, not a file
-        elif token.startswith('<'):
-            i += token in ('<', '<<', '<<<')
-        elif not (token.isdigit() and i + 1 < len(tokens) and tokens[i + 1].startswith('>')):
-            argv.append(token)
-        i += 1
-    if argv or targets:
-        result.append((argv, targets))
-    return result
-
-
-def strip_wrappers(argv):
-    while argv and (re.fullmatch(r'\w+=.*', argv[0]) or os.path.basename(argv[0]) in WRAPPERS
-                    or argv[0] == 'timeout' and len(argv) > 1):
-        if argv[0] == 'timeout':
-            argv = argv[2:] if len(argv) > 2 else []
-        else:
-            argv = argv[1:]
-    return argv
-
-
-def is_run(argv):
-    if not argv:
-        return False
-    name = os.path.basename(argv[0])
-    if name in SUBCOMMANDS:
-        return argv[1:2] != [] and argv[1] in SUBCOMMANDS[name]
-    if RUNTIMES.match(name) and not (name.startswith('python') and argv[1:3] in (['-m', 'pip'], ['-m', 'venv'])):
-        return not any(a in ('--version', '-V', '--help', '-h') for a in argv[1:2])
-    return argv[0].startswith(('./', '../', '/')) and '/' in argv[0]
-
-
-def is_tester(argv):
-    name = os.path.basename(argv[0])
-    if name in SUBCOMMANDS:
-        return argv[1:2] == ['test']
-    if name.startswith('python'):
-        return argv[1:3] in (['-m', 'pytest'], ['-m', 'unittest'], ['-m', 'tox'])
-    return bool(TESTERS.match(name))
-
-
-def absolute(path, cwd):
-    path = os.path.expanduser(path)
-    return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
 
 
 def listing(root):
@@ -321,12 +246,6 @@ def sets(state, files):
     return unchecked, sorted(close(unchecked, users) - users.keys())
 
 
-def message(unchecked, entries, nodes):
-    text = MESSAGE % (', '.join(sorted(unchecked)), ', '.join(entries) or 'the program or tests that use them')
-    return text + ''.join(' A run of %s failed; it needs a run that succeeds.' % rel for rel in sorted(unchecked)
-                          if nodes[rel]['failed'])
-
-
 # ---------------------------------------------------------------- probe
 
 def interpreter(root, rel, node):
@@ -458,20 +377,6 @@ def probe(state, files, cwd, entries, quiet):
             if before.get(e) != results[e]}  # the same exit and output before the change: not the change's failure
 
 
-def downstream(state, files, quiet):
-    """The note naming the files that use a changed file, were not changed, and are unchecked or only quietly run, once
-    each; '' when it would name no new file."""
-    nodes = state['nodes']
-    links, users, _ = lookup(nodes)
-    changed = {rel for rel in files if files[rel] != nodes[rel]['start']}
-    kept = sorted((close(changed, users) - changed) & (sets(state, files)[0] | quiet))
-    if all(nodes[rel].get('named') for rel in kept):
-        return ''
-    for rel in kept:
-        nodes[rel]['named'] = True
-    return DOWNSTREAM % '; '.join('%s (%s)' % (rel, ', '.join(sorted(close({rel}, links) & changed))) for rel in kept)
-
-
 def failures(bad, entries):
     return ''.join('\nA run of %s in a sandboxed copy failed; the last %d lines of its output:\n%s' % (e, TAIL, bad[e])
                    for e in entries if e in bad) + ('\n(run in a sandbox with no network)' if bad else '')
@@ -479,73 +384,24 @@ def failures(bad, entries):
 
 # ---------------------------------------------------------------- rule
 
-def failed(event):
-    """A tool call that failed, or whose stdout or stderr holds an error marker."""
-    out = event.get('tool_response')
-    out = '\n'.join(str(out.get(k) or '') for k in ('stdout', 'stderr')) if isinstance(out, dict) else str(out or '')
-    return event.get('hook_event_name') == 'PostToolUseFailure' or bool(ERROR.search(out))
-
-
-def named(argv, cwd, root, files):
-    """The files a run names: a file, a module, or every file under a directory."""
-    found = set()
-    for word in argv:
-        for candidate in (word, word.replace('.', '/') + '.py' if re.fullmatch(r'[\w.]+', word) else word):
-            path = absolute(candidate, cwd)
-            rel = os.path.relpath(path, root).replace(os.sep, '/')
-            found.update(f for f in files if f == rel or f.startswith(rel.rstrip('/') + '/') or rel == '.')
-    return found
-
-
-EDIT_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
-
 
 def record(state, event):
-    """Stamp the nodes completed runs reached; return the message for a note, or ''."""
-    root, tool, given = state['root'], event.get('tool_name'), event.get('tool_input') or {}
-    cwd, now = event.get('cwd') or root, time.time_ns()
-    if event.get('hook_event_name') == 'PostToolUseFailure' and tool != 'Bash':
+    """Probe the entry programs a change leaves unchecked; return the note for the failures the change made (each
+    distinct output once), or ''. Nothing the model ran or printed counts: only the tree and Makoto's own runs."""
+    if event.get('hook_event_name') != 'PostToolUse':
         return ''
-    began, state['last'] = state['last'], now  # a run began after the previous hook event, so a change it made is newer
+    root = state['root']
     files = listing(root)
     refresh(state, files)
+    unchecked, entries = sets(state, files)
+    bad = probe(state, files, event.get('cwd') or root, entries, set()) if unchecked else {}
     nodes = state['nodes']
-    if tool == 'Bash' and isinstance(given.get('command'), str):
-        bad, links = failed(event), lookup(nodes)[0]
-        for argv, _ in segments(given['command']):
-            argv = strip_wrappers(argv)
-            if argv and argv[0] == 'cd':
-                cwd = absolute(argv[1], cwd) if len(argv) > 1 else os.path.expanduser('~')
-            elif is_run(argv):
-                program = named(argv, cwd, root, files)
-                if is_tester(argv):
-                    program = program or {f for f in files if TESTS.search(f.lower())}
-                for rel in close(program, links):
-                    nodes[rel]['failed'] = bad
-                    if not bad:
-                        nodes[rel]['ran'] = began
-    unchecked, entries = sets(state, files)
-    quiet = set()
-    bad = probe(state, files, cwd, entries, quiet) if unchecked and event.get('hook_event_name') == 'PostToolUse' else {}
-    unchecked, entries = sets(state, files)
-    # A failing test waits for the final answer: mid-change it states what the code did before the change (measured,
-    # research/quiet on the research branch).
+    # A failing test waits for the final answer: mid-change it states what the code did before the change.
     new = [e for e in entries if e in bad and not TESTS.search(e.lower())
            and nodes[e]['hash'] != hashlib.sha256(bad[e].encode()).hexdigest()]
-    # The plain note follows only the edit tools: measured, a note after a shell-made change costs more and gains
-    # nothing (research/v622, research/observed on the research branch). A probe's failure is noted after any tool.
-    fresh = [e for e in entries if tool in EDIT_TOOLS and e not in bad and not nodes[e]['noted']]
-    for e in fresh:
-        nodes[e]['noted'] = True
     for e in new:
         nodes[e]['hash'] = hashlib.sha256(bad[e].encode()).hexdigest()
-    text = message(unchecked, entries, nodes) + failures({e: bad[e] for e in new}, entries) if fresh or new else ''
-    for rel in unchecked if text else ():  # the message names them already: each fact is said once
-        nodes[rel]['named'] = True
-    # Without the sandbox the hold stays and names the same files; there the note only adds cost (measured,
-    # research/downstream on the research branch).
-    users = downstream(state, files, quiet) if shutil.which(os.environ.get('MAKOTO_SRT') or 'srt') else ''
-    return '\n'.join(part for part in (text, users) if part)
+    return failures({e: bad[e] for e in new}, entries).lstrip('\n') if new else ''
 
 
 def respond(event, config):
@@ -575,8 +431,7 @@ def respond(event, config):
             bad = probe(state, files, event.get('cwd') or state['root'], entries, set()) if unchecked else {}
             unchecked, entries = sets(state, files)
             save(path, state)
-            return ({'decision': 'block', 'reason': message(unchecked, entries, state['nodes']) + failures(bad, entries)}
-                    if unchecked else {})
+            return {'decision': 'block', 'reason': failures(bad, entries).lstrip('\n')} if bad else {}
         text = record(state, event)
         save(path, state)
     if text:

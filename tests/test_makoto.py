@@ -86,7 +86,6 @@ class Session:
         return self.send(name, last_assistant_message='Done', **fields)
 
 
-
 def snapshot_fan(tmp_path):
     return Session(tmp_path, False, {'lib.py': 'x = 1\n', 'u1.py': MODULE, 'u2.py': MODULE, 'u3.py': MODULE,
                                         'main.py': 'import u1\nimport u2\nimport u3\n'})
@@ -95,14 +94,6 @@ def snapshot_fan(tmp_path):
 def test_width_0_chat_session_has_no_message(s):
     assert s.stop() == {}
     assert s.stop('SubagentStop') == {}
-
-
-def test_width_1_script_nothing_uses(s):
-    note = s.edit('tool', SH)
-    assert note['hookSpecificOutput']['additionalContext'] == hold(['tool'], ['tool'])
-    assert s.stop() == {'decision': 'block', 'reason': hold(['tool'], ['tool'])}
-    s.sh('./tool')
-    assert s.stop() == {}
 
 
 def test_linkless_data_without_shebang_or_script_extension_is_not_demanded(s):
@@ -116,72 +107,11 @@ def test_markdown_is_not_demanded(s):
     assert s.stop() == {}
 
 
-def test_a_start_out_of_time_lists_files_without_links_and_still_holds_a_changed_script(tmp_path):
-    """A tree too large to read within the start's time (here the time is none): the start answers, every file is listed,
-    none is read for links. A changed script is held as ever; the reach through a file the start did not read is lost."""
-    files = {'lib.py': 'x = 1\n', 'main.py': 'import lib\n', 'tool': SH}
-    s = Session(tmp_path, False, files, env={'MAKOTO_START_SECONDS': '0'})
-    nodes = json.loads(next((tmp_path / 'state').glob('*.json')).read_text(encoding='utf-8'))['nodes']
-    assert sorted(nodes) == sorted(files)
-    assert not any(node['uses'] or node['quotes'] or node['shebang'] for node in nodes.values())
-    note = s.edit('tool', SH + 'echo 2\n')
-    assert note['hookSpecificOutput']['additionalContext'] == hold(['tool'], ['tool'])
-    assert s.stop() == {'decision': 'block', 'reason': hold(['tool'], ['tool'])}
-    s.sh('./tool')
-    assert s.stop() == {}
-    assert s.edit('lib.py', 'x = 2\n')['hookSpecificOutput']['additionalContext'] == hold(['lib.py'], ['lib.py'])  # main.py was not read
-    (tmp_path / 'read').mkdir()
-    read = Session(tmp_path / 'read', False, files)  # the same tree, read in time: the change reaches main.py
-    assert read.edit('lib.py', 'x = 2\n')['hookSpecificOutput']['additionalContext'] == hold(['lib.py', 'main.py'], ['main.py'])
-
-
-def test_width_n_module_with_three_users(tmp_path):
-    s = snapshot_fan(tmp_path)
-    everyone = ['lib.py', 'main.py'] + USERS
-    note = s.edit('lib.py', 'x = 2\n')
-    assert note['hookSpecificOutput']['additionalContext'] == hold(everyone, ['main.py'])
-    assert s.edit('lib.py', 'x = 3\n') == {}  # once per changed file until checked
-    assert s.stop()['reason'] == hold(everyone, ['main.py'])
-    s.sh('python3 u1.py')  # reaches u1 and lib only
-    assert s.stop(stop_hook_active=True) == {}
-    assert s.stop()['reason'] == hold(['main.py', 'u2.py', 'u3.py'], ['main.py'])
-    s.sh('python3 main.py')  # reaches all
-    assert s.stop() == {}
-
-
 def test_entry_program_that_reaches_all_checks_all(tmp_path):
     s = snapshot_fan(tmp_path)
     s.edit('lib.py', 'x = 2\n')
     s.sh('cd . && python3 main.py 2>&1 | tail -3')
     assert s.stop() == {}
-
-
-def test_a_run_before_a_change_does_not_check_a_user(tmp_path):
-    s = snapshot_fan(tmp_path)
-    s.clock = time.time() + 100
-    s.sh('python3 u2.py')
-    s.edit('lib.py', 'x = 2\n')
-    assert 'u2.py' in s.stop()['reason']
-
-
-def test_failed_run_does_not_check(tmp_path):
-    s = snapshot_fan(tmp_path)
-    s.edit('lib.py', 'x = 2\n')
-    s.fail('python3 main.py')
-    assert s.stop()['decision'] == 'block'
-    s.call_out('python3 main.py', 'Traceback (most recent call last):\n  File "x"\nValueError: no\n')
-    assert s.stop()['decision'] == 'block'
-    s.call_out('python3 main.py', 'all about the error in prose\n')
-    assert s.stop() == {}
-
-
-def test_reedit_after_check_gives_no_second_note_for_the_same_entry_program(tmp_path):
-    s = snapshot_fan(tmp_path)
-    s.edit('lib.py', 'x = 2\n')
-    s.sh('python3 main.py')
-    s.clock = time.time() + 100
-    assert s.edit('lib.py', 'x = 3\n') == {}  # main.py was named by an earlier note
-    assert s.stop()['decision'] == 'block'
 
 
 @pytest.mark.parametrize('command', ['pytest', 'python3 -m pytest -q', 'go test ./...', 'cargo test', 'npm test', 'make'])
@@ -193,61 +123,9 @@ def test_test_runner_without_program_reaches_the_test_files_and_what_they_use(tm
     assert s.stop() == {}
 
 
-def test_test_runner_with_a_program_reaches_only_that_program(tmp_path):
-    s = snapshot_fan(tmp_path)
-    s.edit('lib.py', 'x = 2\n')
-    s.sh('pytest u3.py')
-    assert s.stop()['reason'] == hold(['main.py', 'u1.py', 'u2.py'], ['main.py'])
-
-
-def test_unrelated_run_does_not_check(tmp_path):
-    s = snapshot_fan(tmp_path)
-    s.put('other.py', 'print(1)\n')
-    s.edit('lib.py', 'x = 2\n')
-    s.sh('python3 other.py && ls && cat lib.py && git status')
-    assert s.stop()['decision'] == 'block'
-
-
-@pytest.mark.parametrize('user,text,used,used_text', [
-    ('app.js', "const m = require('./util')\n", 'util.js', 'module.exports = 1\n'),
-    ('app.js', "import x from '../lib/util.js'\n", 'lib/util.js', 'export default 1\n'),
-    ('a.c', '#include "util.h"\n', 'util.h', 'int x;\n'),
-    ('run.sh', '#!/bin/sh\nsource ./env.sh\n', 'env.sh', 'X=1\n'),
-    ('app.rb', "require_relative 'util'\n", 'util.rb', 'X = 1\n'),
-    ('app.php', "<?php include 'util.php';\n", 'util.php', '<?php $x = 1;\n'),
-    ('pkg/app.py', 'from pkg.util import f\n', 'pkg/util.py', 'def f(): pass\n'),
-    ('main.rs', 'use crate::util::f;\n', 'util.rs', 'pub fn f() {}\n'),
-])
-def test_lookup_reads_import_style_lines(tmp_path, user, text, used, used_text):
-    s = Session(tmp_path, False, {user: text, used: used_text})
-    s.edit(used, used_text + '\n')
-    assert s.stop()['reason'] == hold([used, user], [user])
-
-
-def test_lookup_is_refreshed_for_changed_files(tmp_path):
-    s = Session(tmp_path, False, {'lib.py': 'x = 1\n', 'new.py': 'y = 1\n'})
-    s.edit('new.py', 'import lib\n')  # new.py now uses lib; lib itself is untouched
-    s.edit('lib.py', 'x = 2\n')
-    assert s.stop()['reason'] == hold(['lib.py', 'new.py'], ['new.py'])
-
-
-def test_change_made_by_a_script_is_seen(s):
-    s.put('gen.py', SH)
-    (s.cwd / 'out.sh').write_text('#!/bin/sh\n')
-    s.sh('./gen.py')
-    assert s.stop()['reason'] == hold(['out.sh'], ['out.sh'])
-
-
 def test_pre_session_changes_are_not_held(tmp_path):
     s = Session(tmp_path, False, {'dirty.py': SH})
     assert s.stop() == {}
-
-
-@pytest.mark.parametrize('folder', ['target', 'build', 'dist'])
-def test_folder_named_like_build_output_is_the_users_unless_git_ignores_it(tmp_path, folder):
-    s = Session(tmp_path, False)
-    s.edit(folder + '/tool', SH)
-    assert s.stop()['reason'] == hold([folder + '/tool'], [folder + '/tool'])
 
 
 @pytest.mark.parametrize('folder', ['node_modules', '__pycache__', '.venv', 'venv', '.git'])
@@ -257,29 +135,12 @@ def test_five_names_are_skipped(tmp_path, folder):
     assert s.stop() == {}
 
 
-def test_a_tagged_cache_folder_is_skipped(s):
-    s.put('app.py', 'x = 1\n')
-    s.put('test_app.py', 'import app\n')
-    s.put('.pytest_cache/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55\n')
-    s.put('.pytest_cache/v/cache/lastfailed', '{"test_app.py": true}')
-    s.sh('python3 -m pytest -q')
-    assert s.stop() == {}
-    s.put('data/cache/lastfailed', '{"test_app.py": true}')  # the same file in an untagged folder is the user's
-    assert 'data/cache/lastfailed' in s.stop()['reason']
-
-
 def test_git_ignored_files_are_skipped(tmp_path):
     s = Session(tmp_path, True)
     s.put('.gitignore', 'out/\n')
     s.send('UserPromptSubmit', prompt='x')
     s.edit('out/tool', SH)
     assert s.stop() == {}
-
-
-def test_second_stop_is_admitted(s):
-    s.edit('tool', SH)
-    assert s.stop()['decision'] == 'block'
-    assert s.stop(stop_hook_active=True) == {}
 
 
 def test_infrastructure_errors_block_with_the_disable_text(tmp_path):
@@ -319,26 +180,8 @@ WRITER = 'import json\njson.dump({}, open("out.json", "w"))\n'
 READER = 'import json\nprint(json.load(open("out.json")))\n'
 
 
-def test_linkless_changed_script_is_held(s):
-    note = s.edit('solo.py', 'print(1)\n')
-    assert note['hookSpecificOutput']['additionalContext'] == hold(['solo.py'], ['solo.py'])
-    assert s.stop()['reason'] == hold(['solo.py'], ['solo.py'])
-    s.sh('python3 solo.py')
-    assert s.stop() == {}
-
-
 def chain(tmp_path):
     return Session(tmp_path, False, {'writer.py': WRITER, 'reader.py': READER, 'out.json': '{}'})
-
-
-def test_data_chain_changing_the_writer_demands_the_reader(tmp_path):
-    s = chain(tmp_path)
-    s.edit('writer.py', WRITER + '\n')
-    assert s.stop()['reason'] == hold(['out.json', 'reader.py', 'writer.py'], ['reader.py'])
-    s.sh('python3 writer.py')
-    assert s.stop()['reason'] == hold(['out.json', 'reader.py'], ['reader.py'])
-    s.sh('python3 reader.py')  # reaches out.json and its writer
-    assert s.stop() == {}
 
 
 def test_data_chain_a_run_of_the_reader_alone_checks_both_ends(tmp_path):
@@ -346,13 +189,6 @@ def test_data_chain_a_run_of_the_reader_alone_checks_both_ends(tmp_path):
     s.edit('writer.py', WRITER + '\n')
     s.sh('python3 reader.py')
     assert s.stop() == {}
-
-
-def test_data_chain_a_failed_run_of_the_reader_says_a_run_that_succeeds(tmp_path):
-    s = chain(tmp_path)
-    s.edit('writer.py', WRITER + '\n')
-    s.fail('python3 reader.py')
-    assert 'needs a run that succeeds' in s.stop()['reason']
 
 
 def state_file(tmp_path):
@@ -383,53 +219,8 @@ def test_state_holds_a_map_and_no_list_of_runs_reads_notes_or_unpaid_files(tmp_p
         assert word not in text
 
 
-def test_passing_test_run_checks_what_the_tests_import_and_leaves_an_unreached_module_demanded(s):
-    s.put('lib.py')
-    s.put('other.py')
-    s.put('tests/check.py', 'import lib\n')
-    s.send('UserPromptSubmit', prompt='x')
-    s.edit('lib.py', 'x = 2\n')
-    s.edit('other.py', 'x = 2\n')
-    s.sh('pytest')
-    assert s.stop()['reason'] == hold(['other.py'], ['other.py'])
-
-
-def test_twelve_edits_with_the_same_entry_program_give_one_note(tmp_path):
-    s = snapshot_fan(tmp_path)
-    notes = [s.edit('lib.py', 'x = %d\n' % i) for i in range(12)]
-    assert [n != {} for n in notes] == [True] + [False] * 11
-    assert s.stop()['decision'] == 'block'
-
-
-def test_a_new_entry_program_gives_a_second_note(tmp_path):
-    s = Session(tmp_path, False, {'lib.py': 'x = 1\n', 'a.py': 'import lib\n', 'lib2.py': 'y = 1\n', 'b.py': 'import lib2\n'})
-    assert s.edit('lib.py', 'x = 2\n')['hookSpecificOutput']['additionalContext'] == hold(['a.py', 'lib.py'], ['a.py'])
-    assert s.edit('lib.py', 'x = 3\n') == {}
-    assert s.edit('lib2.py', 'y = 2\n')['hookSpecificOutput']['additionalContext'] == hold(['a.py', 'b.py', 'lib.py', 'lib2.py'], ['a.py', 'b.py'])
-
-
-def test_shell_redirects_make_produced_by_and_reads_links(tmp_path):
-    s = Session(tmp_path, False, {'run.sh': 'python3 gen.py > out.json\nsort < in.txt\n', 'gen.py': 'print(1)\n',
-                                  'out.json': '{}', 'in.txt': 'b\na\n', 'reader.py': READER})
-    s.edit('run.sh', 'python3 gen.py > out.json\nsort < in.txt\n\n')
-    assert s.stop()['reason'] == hold(['out.json', 'reader.py', 'run.sh'], ['reader.py'])
-    s.sh('python3 reader.py')
-    assert s.stop() == {}
-    s.clock = time.time() + 100
-    s.edit('in.txt', 'c\n')
-    assert s.stop()['reason'] == hold(['in.txt', 'out.json', 'reader.py', 'run.sh'], ['reader.py'])
-
-
 def note_of(response):
     return response.get('hookSpecificOutput', {}).get('additionalContext')
-
-
-@pytest.mark.parametrize('command', ["echo 'x = 2' > lib.py", "sed -i 's/1/2/' lib.py"])
-def test_without_the_sandbox_a_bash_made_change_gets_no_note_and_is_held(tmp_path, command):
-    s = snapshot_fan(tmp_path)
-    s.put('lib.py', 'x = 2\n')
-    assert s.sh(command) == {}  # as in 6.2.1: the hold names the files
-    assert s.stop()['decision'] == 'block'
 
 
 def test_a_bash_call_that_changes_nothing_gets_no_note(tmp_path):
@@ -451,12 +242,6 @@ def test_without_the_sandbox_a_non_edit_tool_that_follows_a_change_gets_no_note(
     assert note_of(s.call('Read', {'file_path': 'lib.py'})) is None
 
 
-def test_an_edit_tool_change_is_named_by_the_plain_note_alone(tmp_path):
-    s = snapshot_fan(tmp_path)
-    assert note_of(s.edit('lib.py', 'x = 2\n')) == hold(['lib.py', 'main.py'] + USERS, ['main.py'])
-    assert s.sh('ls') == {}
-
-
 # ---------------------------------------------------------------- collect: the probe, through srt
 
 needs_srt = pytest.mark.skipif(not SRT.is_file(), reason='srt is not installed here')
@@ -473,29 +258,12 @@ def context(reply):
     return reply[NOTE]['additionalContext']
 
 
-def test_without_srt_the_behaviour_is_6_2_1s(tmp_path):
-    s = Session(tmp_path, False, {'a.py': 'print(1)\n'})
-    assert context(s.edit('a.py', 'print(2)\n')) == hold(['a.py'], ['a.py'])
-    assert s.stop() == {'decision': 'block', 'reason': hold(['a.py'], ['a.py'])}
-
-
 @needs_srt
 def test_passing_probe_checks_silently_and_the_final_answer_is_admitted(tmp_path):
     s = probing(tmp_path, {'lib.py': 'x = 1\n', 'main.py': 'import lib\nprint(lib.x)\n'})
     assert s.edit('lib.py', 'x = 2\n') == {}
     assert s.stop() == {}
     assert s.stop('SubagentStop') == {}
-
-
-@needs_srt
-def test_failing_probe_puts_the_error_in_the_note_and_the_hold(tmp_path):
-    s = probing(tmp_path, {'lib.py': 'x = 1\n', 'main.py': 'import lib\nprint(lib.x)\n'})
-    note = context(s.edit('lib.py', 'x = 1 / 0\n'))
-    assert note.startswith(hold(['lib.py', 'main.py'], ['main.py']))
-    assert 'ZeroDivisionError' in note and note.endswith('(run in a sandbox with no network)')
-    hold_reply = s.stop()
-    assert hold_reply['decision'] == 'block' and 'ZeroDivisionError' in hold_reply['reason']
-    assert s.stop(stop_hook_active=True) == {}
 
 
 @needs_srt
@@ -568,23 +336,6 @@ def test_a_program_that_imports_subprocess_or_socket_is_probed(tmp_path, library
 
 
 @needs_srt
-def test_a_timeout_leaves_the_plain_note_and_hold(tmp_path):
-    s = probing(tmp_path, {'main.py': 'print(1)\n'})
-    started = time.time()
-    assert context(s.edit('main.py', 'import time\ntime.sleep(60)\n')) == hold(['main.py'], ['main.py'])
-    assert time.time() - started < 15
-    assert s.stop() == {'decision': 'block', 'reason': hold(['main.py'], ['main.py'])}
-
-
-@needs_srt
-def test_a_program_without_a_known_interpreter_is_not_probed(tmp_path):
-    s = probing(tmp_path, {'data.json': '{}', 'main.py': 'import json\nprint(json.load(open("data.json")))\n'})
-    assert s.edit('data.json', '{"a": 1}') == {}  # main.py is the entry and passes
-    s.put('tool.lua', 'print(1)\n')
-    assert context(s.call('Write', {'file_path': 'tool.lua'})) == hold(['tool.lua'], ['tool.lua'])
-
-
-@needs_srt
 def test_a_shell_program_with_a_shebang_is_probed_in_the_same_relative_directory(tmp_path):
     s = probing(tmp_path, {'sub/run': '#!/bin/sh\necho 1\n', 'sub/data.txt': 'a\n'})
     s.cwd = tmp_path / 'work' / 'sub'
@@ -604,43 +355,45 @@ def test_the_probe_runs_a_package_module_and_a_test_file_as_the_project_would(tm
     assert 'test_core.py' in reason and 'AssertionError' in reason and 'ModuleNotFoundError' not in reason
 
 
-@needs_srt
-def test_a_probe_that_prints_nothing_leaves_no_demand_and_the_unchanged_user_is_named_once(tmp_path):
-    s = probing(tmp_path, {'core.py': 'def price(x):\n    return x\n', 'user.py': 'import core\n\n\ndef total(x):\n    return core.price(x) + 1\n'})
-    assert context(s.edit('core.py', 'def price(x):\n    return {"value": x}\n')) == down(('user.py', 'core.py'))  # user.py exits 0 and is wrong
-    assert s.sh('ls') == {}
-    assert s.stop() == {}  # Makoto saw the run show nothing, so it asks for none
-    assert s.edit('user.py', 'import core\n\n\ndef total(x):\n    return core.price(x)["value"] + 1\n') == {}
+
+
+# ---------------------------------------------------------------- the contract: information only on a failure
 
 
 @needs_srt
-def test_a_shell_made_change_names_the_unchanged_user_and_a_probe_failure_is_noted(tmp_path):
-    s = probing(tmp_path, {'core.py': 'def price(x):\n    return x\n', 'user.py': 'import core\n\n\ndef total(x):\n    return core.price(x) + 1\n',
-                           'tests/test_core.py': 'from core import price\n\n\ndef test_price():\n    assert price(2)\n'})
-    s.put('core.py', 'def price(x):\n    return {"value": x}\n')
-    assert context(s.sh('sed -i s/x/y/ core.py')) == down(('user.py', 'core.py'))  # the passing test printed: it is checked, not named
+def test_a_change_whose_programs_pass_gets_nothing_at_any_point(tmp_path):
+    s = probing(tmp_path, {'lib.py': 'x = 1\n', 'main.py': 'import lib\nprint(lib.x)\n'})
+    assert s.edit('lib.py', 'x = 2\n') == {}
     assert s.stop() == {}
-    s.put('user.py', 'import core\nprint(core.price(1) + 1)\n')
-    assert 'TypeError' in context(s.sh('sed -i s/x/y/ user.py'))
 
 
 @needs_srt
-def test_a_failing_test_waits_for_the_final_answer_and_a_failing_program_does_not(tmp_path):
-    s = probing(tmp_path, {'core.py': 'def price(x):\n    return x\n', 'main.py': 'import core\nprint(core.price(1) + 1)\n',
-                           'test_core.py': 'from core import price\n\n\ndef test_price():\n    assert price(2) == 2\n'})
-    note = context(s.edit('core.py', 'def price(x):\n    return x * 2\n'))  # main.py passes; the test fails and waits
-    assert note == down(('test_core.py', 'core.py'))  # named as an unchanged user, without its failure
-    reply = s.stop()
-    assert reply['decision'] == 'block' and 'test_core.py' in reply['reason'] and 'AssertionError' in reply['reason']
-    note = context(s.edit('core.py', 'def price(x):\n    return {"value": x}\n'))
-    assert 'main.py in a sandboxed copy failed' in note and 'TypeError' in note and 'test_core.py in a sandboxed' not in note
+def test_a_change_that_breaks_a_user_is_noted_with_its_output_and_holds_the_final_answer(tmp_path):
+    s = probing(tmp_path, {'lib.py': 'x = 1\n', 'u.py': 'import lib\n', 'main.py': 'import u\nprint(u.lib.x)\n'})
+    note = context(s.edit('lib.py', 'x = 1 / 0\n'))
+    assert note.startswith('A run of main.py in a sandboxed copy failed') and 'ZeroDivisionError' in note
+    held = s.stop()
+    assert held['decision'] == 'block' and 'ZeroDivisionError' in held['reason']
+    assert s.stop(stop_hook_active=True) == {}
 
 
 @needs_srt
-def test_any_tool_that_follows_a_change_names_the_unchanged_users_once_and_a_changed_user_is_not_named(tmp_path):
-    s = probing(tmp_path, {'lib.py': 'x = 1\n', 'u1.py': MODULE, 'u2.py': MODULE, 'u3.py': MODULE})
-    s.put('lib.py', 'x = 2\n')
-    s.put('u1.py', MODULE + 'y = 1\n')
-    assert note_of(s.call('Read', {'file_path': 'lib.py'})) == down(('u2.py', 'lib.py'), ('u3.py', 'lib.py'))
-    assert s.sh('ls') == {}
+def test_the_models_own_runs_and_output_count_for_nothing(tmp_path):
+    s = probing(tmp_path, {'main.py': 'print(1)\n'})
+    s.put('main.py', 'print(2)\n')
+    assert s.call_out('python3 main.py', 'Traceback (most recent call last):\nError') == {}
     assert s.stop() == {}
+
+
+def test_without_the_sandbox_nothing_is_ever_sent(tmp_path):
+    s = Session(tmp_path, False, {'main.py': 'print(1)\n'})
+    assert s.edit('main.py', 'print(1 / 0)\n') == {}
+    assert s.stop() == {}
+
+
+@needs_srt
+def test_a_failing_test_file_waits_for_the_final_answer(tmp_path):
+    s = probing(tmp_path, {'lib.py': 'x = 1\n', 'test_lib.py': 'import lib\nassert lib.x == 1\n'})
+    assert s.edit('lib.py', 'x = 2\n') == {}
+    held = s.stop()
+    assert held['decision'] == 'block' and 'AssertionError' in held['reason']
