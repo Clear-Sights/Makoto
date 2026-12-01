@@ -1,7 +1,7 @@
 {
   "name": "makoto",
   "description": "Holds a final answer while a file changed this session, or a file that depends on it, has not been run since. One map of files and their links is the only state, and it never grows (no git needed; measured on Python and JavaScript tasks).",
-  "version": "6.5.3",
+  "version": "6.6.0",
   "author": {
     "name": "Clear-Sights"
   },
