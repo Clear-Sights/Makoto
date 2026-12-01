@@ -190,7 +190,10 @@ variation from run to run. 6.2.1's own rows (`research/v621/` and `research/clai
 - With the sandbox, a file whose run prints nothing is not held. If Claude changed such a file wrongly, nothing but
   the note on its unchanged users can catch it; no such failure occurred in the measured runs.
 - A probe is a run with no argument in a copy: a program that needs arguments, input, the network or files outside the
-  tree fails there, and what it prints is not a test of the real environment.
+  tree fails there, and what it prints is not a test of the real environment. Since 6.6.0 such a failure is sent only
+  when the tree as the session found it (its git commit, uncommitted changes included) does not fail with the same
+  exit and output; outside git every failure is sent, as before. Before 6.6.0 a `.sh` script that names bash ran under
+  `sh`, and no program in the sandbox could make a temporary file.
 - Literal paths only: a path built at run time, or a name that is not quoted (outside shell redirects), makes no link.
 - Per file, not per function: any change to a file demands everything that depends on the file.
 - A run is judged by the tool call (or the probe's exit code) and its output markers, not by what the program did.
