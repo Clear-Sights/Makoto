@@ -329,9 +329,10 @@ def message(unchecked, entries, nodes):
 # ---------------------------------------------------------------- probe
 
 def interpreter(root, rel, node):
-    """The known interpreter that runs the file with no argument, or None."""
-    name = INTERPRETERS.get(os.path.splitext(rel)[1].lower())
-    if name is None and node['shebang']:
+    """The known interpreter that runs the file with no argument, or None: the one its shebang names, else the one
+    of its extension (a .sh file that names bash runs under bash)."""
+    name = None
+    if node['shebang']:
         try:
             with open(os.path.join(root, rel), 'rb') as stream:
                 words = stream.readline(200).decode('utf-8', 'replace')[2:].split()
@@ -340,6 +341,7 @@ def interpreter(root, rel, node):
         words = words[1:] if words[:1] and os.path.basename(words[0]) == 'env' else words
         name = os.path.basename(words[0]) if words else ''
         name = 'python3' if name.startswith('python') else name if name in INTERPRETERS.values() else None
+    name = name or INTERPRETERS.get(os.path.splitext(rel)[1].lower())
     return name if name and shutil.which(name) else None
 
 
@@ -368,6 +370,7 @@ def probe(state, files, cwd, entries, quiet):
     start, token, here = time.time_ns(), uuid.uuid4().hex, os.path.relpath(cwd, root)
     here = '.' if here.startswith('..') else here
     copy, settings = tempfile.mkdtemp(prefix='makoto-copy-'), tempfile.mkstemp(prefix='makoto-srt-', suffix='.json')
+    scratch = tempfile.mkdtemp(prefix='makoto-tmp-')  # the programs' TMPDIR
     order, results = list(programs), {}
     try:
         for rel in files:
@@ -376,8 +379,9 @@ def probe(state, files, cwd, entries, quiet):
         os.makedirs(os.path.join(copy, here), exist_ok=True)
         with os.fdopen(settings[0], 'w') as stream:
             json.dump({'network': {'allowedDomains': [], 'deniedDomains': []},
-                       'filesystem': {'denyRead': [], 'allowWrite': [copy], 'denyWrite': []}}, stream)
-        script = 'cd %s || exit 1; ' % shlex.quote(os.path.join(copy, here)) + ''.join(
+                       'filesystem': {'denyRead': [], 'allowWrite': [copy, scratch], 'denyWrite': []}}, stream)
+        script = 'export TMPDIR=%s; cd %s || exit 1; ' % (  # srt sets its own TMPDIR, which does not exist
+            shlex.quote(scratch), shlex.quote(os.path.join(copy, here))) + ''.join(
             "%s </dev/null 2>&1; printf '\\n%s %d %%s\\n' $?; " % (command(programs[e], copy, e), token, i)
             for i, e in enumerate(order))
         child = subprocess.Popen([srt, '--settings', settings[1], '-c', script], stdin=subprocess.DEVNULL,
@@ -398,6 +402,7 @@ def probe(state, files, cwd, entries, quiet):
         return {}
     finally:
         shutil.rmtree(copy, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
         with contextlib.suppress(OSError):
             os.unlink(settings[1])
     if not same:

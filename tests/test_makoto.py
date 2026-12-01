@@ -499,6 +499,18 @@ def test_failing_probe_puts_the_error_in_the_note_and_the_hold(tmp_path):
 
 
 @needs_srt
+def test_a_shell_script_runs_under_the_interpreter_its_shebang_names(tmp_path):
+    s = probing(tmp_path, {'main.sh': '#!/usr/bin/env bash\nset -o pipefail\necho 1\n'})
+    assert s.edit('main.sh', '#!/usr/bin/env bash\nset -o pipefail\necho 2\n') == {}
+
+
+@needs_srt
+def test_a_probe_can_make_temporary_files(tmp_path):
+    s = probing(tmp_path, {'main.sh': '#!/bin/sh\nmktemp -d\n'})
+    assert s.edit('main.sh', '#!/bin/sh\nmktemp -d\necho 2\n') == {}
+
+
+@needs_srt
 def test_the_same_failure_is_not_noted_twice_but_a_new_one_is(tmp_path):
     s = probing(tmp_path, {'main.py': 'print(1)\n'})
     assert 'ZeroDivisionError' in context(s.edit('main.py', 'print(1 / 0)\n'))
