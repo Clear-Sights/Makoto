@@ -4,7 +4,8 @@ Live entry: cd "${CLAUDE_PLUGIN_ROOT}" && python3 -m makoto2 (hooks.json): one n
 on stdin, one JSON response on stdout. Hooks: SessionStart, UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop,
 SubagentStop.
 
-State per session (one JSON file under a lock in MAKOTO_STATE_DIR): the map, and nothing else. One node per file under
+State per session (one JSON file under a lock in MAKOTO_STATE_DIR): the map and the base (the commit that holds the tree as
+the session found it, None outside git), and nothing else. One node per file under
 the cwd: its size and mtime at session start, the start time of the last successful run that reached it, a failed flag,
 a noted flag (an entry program an earlier note named), and the names its text gives for links. Links, from a file to a file it depends on: uses (import-style
 lines: import, from, require, include, use, source, load), reads (a quoted string naming a project file by relative
@@ -356,37 +357,29 @@ def command(name, copy, rel):
     return 'PYTHONPATH=%s %s %s' % (shlex.quote(os.pathsep.join(above)), runner, path)
 
 
-def probe(state, files, cwd, entries, quiet):
-    """Run the entry programs that can be probed in one srt call, in a temporary copy of the tree. A pass stamps the nodes
-    it reached, and the nodes of a pass that printed nothing are added to quiet: their run showed nothing of the change; returns {entry program: last lines of its output} for the failures. A timeout, an error, a program that
-    cannot be probed, or a tree that changed meanwhile gives no result for it."""
-    root, nodes, srt = state['root'], state['nodes'], shutil.which(os.environ.get('MAKOTO_SRT') or 'srt')
-    links = lookup(nodes)[0]
-    reach = {e: close({e}, links) for e in entries}
-    programs = {e: interpreter(root, e, nodes[e]) for e in entries}
-    programs = {e: name for e, name in programs.items() if name}
-    if not (srt and programs and len(files) < MAX_FILES and sum(info[0] for info in files.values()) <= MAX_BYTES):
-        return {}
-    start, token, here = time.time_ns(), uuid.uuid4().hex, os.path.relpath(cwd, root)
-    here = '.' if here.startswith('..') else here
-    copy, settings = tempfile.mkdtemp(prefix='makoto-copy-'), tempfile.mkstemp(prefix='makoto-srt-', suffix='.json')
-    scratch = tempfile.mkdtemp(prefix='makoto-tmp-')  # the programs' TMPDIR
-    order, results = list(programs), {}
+def sandboxed(srt, root, fill, here, programs):
+    """{entry program: (exit code, output)} of one srt call running the programs, each with no argument, in a temporary
+    copy named as the tree is, filled by fill(copy): no network, writes only in the copy and its own home and temporary
+    folders, CI set, PROBE_SECONDS in all. A program that did not end gives no result."""
+    token, order, results = uuid.uuid4().hex, list(programs), {}
+    top = tempfile.mkdtemp(prefix='makoto-')
+    copy, home, scratch = (os.path.join(top, n) for n in (os.path.basename(root.rstrip(os.sep)) or 'tree', 'home', 'tmp'))
+    settings = os.path.join(top, 'srt.json')
     try:
-        for rel in files:
-            os.makedirs(os.path.dirname(os.path.join(copy, rel)), exist_ok=True)
-            shutil.copy2(os.path.join(root, rel), os.path.join(copy, rel))
+        for folder in (copy, home, scratch):
+            os.makedirs(folder, exist_ok=True)
+        fill(copy)
         os.makedirs(os.path.join(copy, here), exist_ok=True)
-        with os.fdopen(settings[0], 'w') as stream:
+        with open(settings, 'w') as stream:
             json.dump({'network': {'allowedDomains': [], 'deniedDomains': []},
-                       'filesystem': {'denyRead': [], 'allowWrite': [copy, scratch], 'denyWrite': []}}, stream)
+                       'filesystem': {'denyRead': [], 'allowWrite': [copy, home, scratch], 'denyWrite': []}}, stream)
         script = 'export TMPDIR=%s; cd %s || exit 1; ' % (  # srt sets its own TMPDIR, which does not exist
             shlex.quote(scratch), shlex.quote(os.path.join(copy, here))) + ''.join(
             "%s </dev/null 2>&1; printf '\\n%s %d %%s\\n' $?; " % (command(programs[e], copy, e), token, i)
             for i, e in enumerate(order))
-        child = subprocess.Popen([srt, '--settings', settings[1], '-c', script], stdin=subprocess.DEVNULL,
+        child = subprocess.Popen([srt, '--settings', settings, '-c', script], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
-                                 env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': copy,
+                                 env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': home, 'CI': 'true',
                                       'LANG': os.environ.get('LANG', 'C.UTF-8')})
         try:
             out = child.communicate(timeout=PROBE_SECONDS)[0]
@@ -397,23 +390,72 @@ def probe(state, files, cwd, entries, quiet):
         parts = re.split('\\nPREFIX (\\d+) (\\d+)\\n'.replace('PREFIX', token), text)
         for k in range(0, len(parts) - 2, 3):
             results[order[int(parts[k + 1])]] = (int(parts[k + 2]), parts[k].strip('\n'))
+        return results
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+def broke(result):
+    """An exit code or an error marker in the output of one probed run."""
+    code, text = result
+    return bool(code or ERROR.search(text))
+
+
+def base_of(root):
+    """The commit that holds the tree as the session found it (tracked files, uncommitted changes included), or None
+    outside git: what a failure is compared with."""
+    try:
+        made = subprocess.run(['git', '-C', root, 'stash', 'create'], capture_output=True, text=True, timeout=10)
+        head = subprocess.run(['git', '-C', root, 'rev-parse', '-q', '--verify', 'HEAD'], capture_output=True,
+                              text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (made.stdout.strip() or head.stdout.strip()) if made.returncode == 0 and head.returncode == 0 else None
+
+
+def probe(state, files, cwd, entries, quiet):
+    """Run the entry programs that can be probed in one srt call, in a temporary copy of the tree. A pass stamps the nodes
+    it reached, and the nodes of a pass that printed nothing are added to quiet: their run showed nothing of the change.
+    Returns {entry program: last lines of its output} for the failures the change made: a program that fails with the
+    same exit and output on the tree as the session found it (run there in a second srt call) is not one. A timeout, an error, a program
+    that cannot be probed, or a tree that changed meanwhile gives no result for it."""
+    root, nodes, srt = state['root'], state['nodes'], shutil.which(os.environ.get('MAKOTO_SRT') or 'srt')
+    links = lookup(nodes)[0]
+    reach = {e: close({e}, links) for e in entries}
+    programs = {e: interpreter(root, e, nodes[e]) for e in entries}
+    programs = {e: name for e, name in programs.items() if name}
+    if not (srt and programs and len(files) < MAX_FILES and sum(info[0] for info in files.values()) <= MAX_BYTES):
+        return {}
+    start, here = time.time_ns(), os.path.relpath(cwd, root)
+    here = '.' if here.startswith('..') else here
+
+    def now(copy):
+        for rel in files:
+            os.makedirs(os.path.dirname(os.path.join(copy, rel)), exist_ok=True)
+            shutil.copy2(os.path.join(root, rel), os.path.join(copy, rel))
+
+    def found(copy):
+        archive = subprocess.run(['git', '-C', root, 'archive', state['base']], capture_output=True, timeout=60,
+                                 check=True).stdout
+        subprocess.run(['tar', '-x', '-C', copy], input=archive, check=True, timeout=60)
+
+    try:
+        results = sandboxed(srt, root, now, here, programs)
         same = listing(root) == files
+        bad = {e for e in results if broke(results[e])}
+        before = sandboxed(srt, root, found, here, {e: programs[e] for e in bad}) if bad and state.get('base') else {}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return {}
-    finally:
-        shutil.rmtree(copy, ignore_errors=True)
-        shutil.rmtree(scratch, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            os.unlink(settings[1])
     if not same:
         return {}
-    for e, (code, text) in results.items():
-        if code == 0 and not ERROR.search(text):
+    for e, result in results.items():
+        if not broke(result):
             for rel in reach[e]:
                 nodes[rel].update(ran=start, failed=False)
-            if not text.strip():  # Makoto does not ask the model for a run it has seen show nothing: downstream() names the files
+            if not result[1].strip():  # Makoto does not ask the model for a run it has seen show nothing: downstream() names the files
                 quiet.update(reach[e])
-    return {e: '\n'.join(text.splitlines()[-TAIL:]) for e, (code, text) in results.items() if code or ERROR.search(text)}
+    return {e: '\n'.join(results[e][1].splitlines()[-TAIL:]) for e in sorted(bad)
+            if before.get(e) != results[e]}  # the same exit and output before the change: not the change's failure
 
 
 def downstream(state, files, quiet):
@@ -518,7 +560,7 @@ def respond(event, config):
         if name in ('SessionStart', 'UserPromptSubmit'):
             if 'nodes' not in state:
                 root = event.get('cwd') or os.getcwd()
-                state = {'root': root, 'nodes': {}}
+                state = {'root': root, 'nodes': {}, 'base': base_of(root)}
                 refresh(state, listing(root), begin=True)
             state['last'] = time.time_ns()
             save(path, state)

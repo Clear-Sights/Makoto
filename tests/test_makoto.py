@@ -377,7 +377,7 @@ def test_state_holds_a_map_and_no_list_of_runs_reads_notes_or_unpaid_files(tmp_p
     s.sh('python3 writer.py')
     text = state_file(tmp_path).read_text(encoding='utf-8')
     state = json.loads(text)
-    assert set(state) == {'root', 'nodes', 'last'}
+    assert set(state) == {'root', 'nodes', 'last', 'base'}
     assert set(state['nodes']['reader.py']) == {'start', 'ran', 'failed', 'noted', 'named', 'hash', 'shebang', 'uses', 'quotes', 'writes'}
     for word in ('runs', 'reads', 'notes', 'unpaid'):
         assert word not in text
@@ -508,6 +508,25 @@ def test_a_shell_script_runs_under_the_interpreter_its_shebang_names(tmp_path):
 def test_a_probe_can_make_temporary_files(tmp_path):
     s = probing(tmp_path, {'main.sh': '#!/bin/sh\nmktemp -d\n'})
     assert s.edit('main.sh', '#!/bin/sh\nmktemp -d\necho 2\n') == {}
+
+
+@needs_srt
+def test_a_failure_the_code_had_before_the_change_is_not_noted(tmp_path):
+    s = probing(tmp_path, {'main.py': 'import sys\nsys.exit("give it an argument")\n'})
+    for words in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base']):
+        subprocess.run(['git', *words], cwd=s.cwd, check=True)
+    shutil.rmtree(tmp_path / 'state')
+    s.send('SessionStart')
+    reply = s.edit('main.py', 'import sys\nsys.exit("give it an argument")  # same\n')
+    assert 'in a sandboxed copy failed' not in json.dumps(reply)
+    assert 'ZeroDivisionError' in context(s.edit('main.py', 'print(1 / 0)\n'))
+
+
+@needs_srt
+def test_a_probe_runs_as_a_runner_would_in_a_copy_named_as_the_tree_with_its_own_home(tmp_path):
+    check = '#!/bin/sh\n[ "$CI" = true ] && [ "$HOME" != "$PWD" ] && [ "$(basename "$PWD")" = work ] || exit 1\n'
+    s = probing(tmp_path, {'main.sh': check})
+    assert s.edit('main.sh', check + 'echo ok\n') == {}
 
 
 @needs_srt
