@@ -2,7 +2,7 @@
 
 
 def format_amount(cents):
-    return "%d.%02d" % divmod(cents, 100)
+    return "€%d.%02d" % divmod(cents, 100)
 
 
 def add(a, b):

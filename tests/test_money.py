@@ -6,7 +6,7 @@ from money import format_amount, add
 
 
 def test_format_amount():
-    assert format_amount(1250) == "12.50"
+    assert format_amount(1250) == "€12.50"
 
 
 def test_add():
