@@ -1,83 +1,42 @@
-"""Makoto: holds a final answer while a file changed this session, or a file that depends on it, has not been run since.
+"""Makoto: at a final answer, runs the programs the session's changes reach, in a sandboxed copy, and speaks only if one fails.
 
-Live entry: cd "${CLAUDE_PLUGIN_ROOT}" && python3 -m makoto2 (hooks.json): one native Claude Code hook event
-on stdin, one JSON response on stdout. Hooks: SessionStart, UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop,
-SubagentStop.
-
-State per session (one JSON file under a lock in MAKOTO_STATE_DIR): the map and the base (the commit that holds the tree as
-the session found it, None outside git), and nothing else. One node per file under
-the cwd: its size and mtime at session start, the start time of the last successful run that reached it, a failed flag,
-a noted flag (an entry program an earlier note named), and the names its text gives for links. Links, from a file to a file it depends on: uses (import-style
-lines: import, from, require, include, use, source, load), reads (a quoted string naming a project file by relative
-path or base name with extension) and produced by (the same on a line with a write marker; from the data file to the
-file that writes it). Links are read again for files that change. A run stamps its start time on every node it reaches
-(a failed run sets the failed flag) and is forgotten, so the state is bounded by the tree.
-Sets, computed without a test of their size (see sets):
-  changed   = nodes that differ from their session-start size or time, and new files;
-  demanded  = changed nodes that are runnable (interpreter extension or shebang) or linked by uses or reads, plus every
-              node that reaches one through links;
-  checked   = demanded nodes stamped after the latest change among the changed nodes they reach.
-A run reaches the program it names plus what that depends on; a test runner with no program argument reaches the test
-files (name holds test or spec, or under a folder test, tests, spec, __tests__) and what they depend on. One message
-names demanded minus checked and the entry programs (used by no file) that reach it: a note after any tool call, only when
-an entry program it names was named by no earlier note (the noted flag, on the entry program's node); a hold at Stop or SubagentStop, once (stop_hook_active admits). An error in
-Makoto blocks a final answer or tool step, names the error and the one way to disable Makoto.
-Probe (collect): after a completed tool call that leaves unchecked nodes, and at the final answer if any remain, Makoto
-runs the entry programs itself: one srt call (MAKOTO_SRT, else srt on PATH; none found or any error: no probe) running,
-in a temporary copy of the tree with no network and writes only in the copy, each entry program that a known
-interpreter runs with no argument, whatever it imports (the sandbox is the gate). A pass (exit 0, no error
-marker) stamps the nodes it reaches, silently. A fail adds the last 15 lines of its output to the message: in a note
-once per distinct output (the hash on the entry program's node), always in the hold. A timeout, or a program not probed,
-leaves the note and hold as above. A result counts only if the tree is unchanged since the copy.
+Hooks (hooks.json): SessionStart records the files as the session found them (and the git commit that holds them); Stop and
+SubagentStop run what changed. Nothing else is hooked: Makoto never touches a tool call, a prompt or the model's own runs, and
+reads nothing the model says or prints.
+At a final answer: changed files differ from the start (size or mtime), or are new. Links are read from the files' text (uses:
+import-style lines; reads: a quoted project file name; produced by: the same on a line that writes). The entry programs
+(nothing depends on them) that reach a change are run, and nothing else: one srt call (MAKOTO_SRT, else srt on PATH; none found:
+nothing happens) runs each with no argument in a copy of the tree, no network, writes only in the copy. A program that failed
+is run once more on the tree as the session found it (a git commit): the same exit and output there is not the change's
+failure; the rest is returned, with the exit and the output lines that are new. Else nothing is returned.
+State, one JSON file per session: the start listing, the base commit, and for each program Makoto ran its exit and the files it
+saw (a program that passed and whose files are as it saw them is not run again). Any error in Makoto is silent: it never blocks.
+A Stop that follows a hold (stop_hook_active) is let through.
 """
-import contextlib
 import hashlib
 import json
 import os
 import re
 import shlex
-import signal
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
-    import msvcrt
-
 STATE_DIR = '~/.claude/makoto2_state'
-LOCK_SECONDS = 3.0
-START_SECONDS = 6.0  # of the 10 the start is given (hooks.json): files not read for links by then are listed without links
-BEGAN = time.monotonic()
 MAX_FILES = 20000
 MAX_READ = 262144
 MAX_BYTES = 50 * 1024 * 1024
-PROBE_SECONDS = 8
-TAIL = 15
-DISABLE = 'claude plugin disable makoto'
-MESSAGE = 'Not run since a change: %s. Run %s and read the output.'
-DOWNSTREAM = 'Not changed, but uses a changed file: %s. Check each against the change.'
 FINAL = ('Stop', 'SubagentStop')
-HANDLED = FINAL + ('PostToolUse', 'PostToolUseFailure', 'SessionStart', 'UserPromptSubmit')
 INTERPRETERS = {'.py': 'python3', '.js': 'node', '.mjs': 'node', '.cjs': 'node', '.rb': 'ruby', '.pl': 'perl',
                 '.php': 'php', '.sh': 'sh', '.bash': 'bash'}
 SKIP_DIRS = frozenset(('.git', 'node_modules', '__pycache__', '.venv', 'venv'))  # other build output: only when git ignores it
 
-RUNTIMES = re.compile(r'(?:python[\d.]*|pypy\d*|node|nodejs|deno|bun|ruby|perl|php|lua|Rscript|java|dotnet|make|gmake|'
-                      r'pytest|py\.test|jest|vitest|mocha|tox|sh|bash|zsh|fish|pwsh|tclsh[\d.]*)\Z')
-TESTERS = re.compile(r'(?:make|gmake|pytest|py\.test|jest|vitest|mocha|tox)\Z')
-SUBCOMMANDS = {'go': ('run', 'test'), 'cargo': ('run', 'test'), 'npm': ('run', 'test', 'start'),
-               'yarn': ('run', 'test', 'start'), 'pnpm': ('run', 'test', 'start')}
-WRAPPERS = frozenset('time nohup exec sudo command env stdbuf nice npx'.split())
-SEPARATORS = frozenset(('&&', '||', ';', '|', '|&', '&', '(', ')', ';;', '{', '}'))
 ERROR = re.compile(r'Traceback \(most recent call last\)|^[\w.]+(?:Error|Exception):|\bexit(?:=|\s+code\s+)0*[1-9]|'
                    r'\bFAILED\b|panic:|command not found|No such file or directory', re.M)
-HEREDOC = re.compile(r'<<-?\s*([\'"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)', re.S)
 KEYWORDS = r'(?:import|from|use|include(?:_once)?|require(?:_once|_relative)?|source|load)'
 IMPORT = re.compile(r'^[ \t]*#?[ \t]*' + KEYWORDS + r'\b(.*)|\b' + KEYWORDS + r'\b[ \t]*\(?[ \t]*([\'"][^\'"\n]+[\'"])', re.M)
 QUOTED = re.compile(r'[\'"]([^\'"\s]+\.\w+)[\'"]')
@@ -91,75 +50,6 @@ OPERAND = r'([^\s\'"<>|&;()$`]+)(?=[\s;|&)]|$)'  # an unquoted path
 SHELL_WRITES = re.compile(r'(?:>>?[ \t]*|\btee\b(?:[ \t]+-\w+)*[ \t]+)' + OPERAND)
 SHELL_READS = re.compile(r'(?<!<)<(?![<(])[ \t]*' + OPERAND)
 NOISE = frozenset(('import', 'as', 'from', 'static', 'crate', 'self', 'super', 'type'))
-
-
-# ---------------------------------------------------------------- shell
-
-def segments(command):
-    """Split a command into (argv, redirect targets) in order; static text only, never evaluated."""
-    command = HEREDOC.sub(lambda m: m.group(0).split('\n', 1)[0], command).replace('\n', ' ; ')
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        tokens = command.split()
-    result, argv, targets, i = [], [], [], 0
-    while i < len(tokens):
-        token = tokens[i]
-        if token in SEPARATORS:
-            if argv or targets:
-                result.append((argv, targets))
-            argv, targets = [], []
-        elif token.startswith(('>', '&>')):
-            if token in ('>', '>>', '>|', '&>') and i + 1 < len(tokens):
-                targets.append(tokens[i + 1])
-                i += 1
-            elif token.startswith('>&') and len(token) == 2:
-                i += 1  # 2>&1: a descriptor, not a file
-        elif token.startswith('<'):
-            i += token in ('<', '<<', '<<<')
-        elif not (token.isdigit() and i + 1 < len(tokens) and tokens[i + 1].startswith('>')):
-            argv.append(token)
-        i += 1
-    if argv or targets:
-        result.append((argv, targets))
-    return result
-
-
-def strip_wrappers(argv):
-    while argv and (re.fullmatch(r'\w+=.*', argv[0]) or os.path.basename(argv[0]) in WRAPPERS
-                    or argv[0] == 'timeout' and len(argv) > 1):
-        if argv[0] == 'timeout':
-            argv = argv[2:] if len(argv) > 2 else []
-        else:
-            argv = argv[1:]
-    return argv
-
-
-def is_run(argv):
-    if not argv:
-        return False
-    name = os.path.basename(argv[0])
-    if name in SUBCOMMANDS:
-        return argv[1:2] != [] and argv[1] in SUBCOMMANDS[name]
-    if RUNTIMES.match(name) and not (name.startswith('python') and argv[1:3] in (['-m', 'pip'], ['-m', 'venv'])):
-        return not any(a in ('--version', '-V', '--help', '-h') for a in argv[1:2])
-    return argv[0].startswith(('./', '../', '/')) and '/' in argv[0]
-
-
-def is_tester(argv):
-    name = os.path.basename(argv[0])
-    if name in SUBCOMMANDS:
-        return argv[1:2] == ['test']
-    if name.startswith('python'):
-        return argv[1:3] in (['-m', 'pytest'], ['-m', 'unittest'], ['-m', 'tox'])
-    return bool(TESTERS.match(name))
-
-
-def absolute(path, cwd):
-    path = os.path.expanduser(path)
-    return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
 
 
 def listing(root):
@@ -192,46 +82,6 @@ def listing(root):
     return result
 
 
-# ---------------------------------------------------------------- state
-
-@contextlib.contextmanager
-def locked(path, wait):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    deadline = time.monotonic() + wait
-    with open(path + '.lock', 'a+b') as stream:
-        while True:
-            try:
-                if fcntl:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                else:
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise TimeoutError('state lock busy')
-                time.sleep(0.02)
-        yield
-
-
-def load(path):
-    try:
-        with open(path, encoding='utf-8') as stream:
-            state = json.load(stream)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save(path, state):
-    temporary = path + '.tmp%d' % os.getpid()
-    with open(temporary, 'w', encoding='utf-8') as stream:
-        json.dump(state, stream)
-    os.replace(temporary, path)
-
-
-# ---------------------------------------------------------------- map and sets
-
 def scan(path):
     """The link-bearing parts of one file's text: a shebang flag and the names its lines give."""
     result = {'shebang': False, 'uses': [], 'quotes': [], 'writes': []}
@@ -255,21 +105,6 @@ def scan(path):
                                                                       for q in QUOTED.findall(line))
     result['quotes'], result['writes'] = (list(dict.fromkeys(result[k]))[:200] for k in ('quotes', 'writes'))
     return result
-
-
-def refresh(state, files, begin=False):
-    """The map for the files now: nodes kept, new files added (changed from the start), links read again for changed files.
-    At the start, files are read for links only until START_SECONDS have passed since the hook began: on a tree too large
-    to read in that time the rest are listed without links, so a changed file is still held and only the reach through
-    the unread files is lost."""
-    late = BEGAN + float(os.environ.get('MAKOTO_START_SECONDS', START_SECONDS)) if begin else float('inf')
-    old, state['nodes'] = state['nodes'], {}
-    for rel, stat in files.items():
-        node = old.get(rel) or {'start': stat if begin else None, 'ran': 0, 'failed': False, 'noted': False, 'named': False, 'hash': ''}
-        state['nodes'][rel] = node
-        if begin or stat != node['start']:
-            node.update(scan(os.path.join(state['root'], rel)) if time.monotonic() < late
-                        else {'shebang': False, 'uses': [], 'quotes': [], 'writes': []})
 
 
 def close(seeds, edges):
@@ -309,26 +144,6 @@ def lookup(nodes):
     return links, users, {x for pair in tied for x in pair}
 
 
-def sets(state, files):
-    """(unchecked, entries); no line here tests the size of a set."""
-    nodes = state['nodes']
-    links, users, linked = lookup(nodes)
-    changed = {rel for rel in files if files[rel] != nodes[rel]['start']}
-    runnable = {rel for rel, node in nodes.items() if node['shebang'] or rel.lower().endswith(SCRIPTS)}
-    demanded = close(changed, users) & (linked | runnable)
-    last = {rel: max(files[other][1] for other in close({rel}, links) & changed) for rel in demanded}
-    unchecked = demanded - {rel for rel in demanded if nodes[rel]['ran'] > last[rel]}
-    return unchecked, sorted(close(unchecked, users) - users.keys())
-
-
-def message(unchecked, entries, nodes):
-    text = MESSAGE % (', '.join(sorted(unchecked)), ', '.join(entries) or 'the program or tests that use them')
-    return text + ''.join(' A run of %s failed; it needs a run that succeeds.' % rel for rel in sorted(unchecked)
-                          if nodes[rel]['failed'])
-
-
-# ---------------------------------------------------------------- probe
-
 def interpreter(root, rel, node):
     """The known interpreter that runs the file with no argument, or None: the one its shebang names, else the one
     of its extension (a .sh file that names bash runs under bash)."""
@@ -357,10 +172,17 @@ def command(name, copy, rel):
     return 'PYTHONPATH=%s %s %s' % (shlex.quote(os.pathsep.join(above)), runner, path)
 
 
-def sandboxed(srt, root, fill, here, programs):
+def budget(name):
+    """Seconds for each sandboxed run at hook NAME: a third of the time hooks.json gives that hook (copy the tree, run
+    it, run the tree as it was), so the hook's own timeout is the one number."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hooks.json')) as stream:
+        return min(h['timeout'] for g in json.load(stream)['hooks'][name] for h in g['hooks']) / 3
+
+
+def sandboxed(srt, root, fill, here, programs, seconds):
     """{entry program: (exit code, output)} of one srt call running the programs, each with no argument, in a temporary
     copy named as the tree is, filled by fill(copy): no network, writes only in the copy and its own home and temporary
-    folders, CI set, PROBE_SECONDS in all. A program that did not end gives no result."""
+    folders, CI set, SECONDS in all. A program that did not end gives no result."""
     token, order, results = uuid.uuid4().hex, list(programs), {}
     top = tempfile.mkdtemp(prefix='makoto-')
     copy, home, scratch = (os.path.join(top, n) for n in (os.path.basename(root.rstrip(os.sep)) or 'tree', 'home', 'tmp'))
@@ -382,7 +204,7 @@ def sandboxed(srt, root, fill, here, programs):
                                  env={'PATH': os.environ.get('PATH', os.defpath), 'HOME': home, 'CI': 'true',
                                       'LANG': os.environ.get('LANG', 'C.UTF-8')})
         try:
-            out = child.communicate(timeout=PROBE_SECONDS)[0]
+            out = child.communicate(timeout=seconds)[0]
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             out = child.communicate()[0]
@@ -413,20 +235,70 @@ def base_of(root):
     return (made.stdout.strip() or head.stdout.strip()) if made.returncode == 0 and head.returncode == 0 else None
 
 
-def probe(state, files, cwd, entries, quiet):
-    """Run the entry programs that can be probed in one srt call, in a temporary copy of the tree. A pass stamps the nodes
-    it reached, and the nodes of a pass that printed nothing are added to quiet: their run showed nothing of the change.
-    Returns {entry program: last lines of its output} for the failures the change made: a program that fails with the
-    same exit and output on the tree as the session found it (run there in a second srt call) is not one. A timeout, an error, a program
-    that cannot be probed, or a tree that changed meanwhile gives no result for it."""
-    root, nodes, srt = state['root'], state['nodes'], shutil.which(os.environ.get('MAKOTO_SRT') or 'srt')
-    links = lookup(nodes)[0]
-    reach = {e: close({e}, links) for e in entries}
+def what_went_wrong(after, before):
+    """What the change made the run say: its exit, and each line of its output the run of the tree as it was did not
+    give (all of it when that run gave no result)."""
+    left = list(before[1].splitlines()) if before else []
+    new = []
+    for line in after[1].splitlines():
+        if line in left:
+            left.remove(line)
+        elif line.strip():
+            new.append(line)
+    was = '' if before is None else ', %d before the change' % before[0]
+    return 'exit %d%s; %s:\n%s' % (after[0], was, 'what its output says that it did not before' if before else
+                                    'its output', '\n'.join(new))
+
+
+def failures(bad, entries):
+    return ''.join('\nA run of %s in a sandboxed copy failed: %s' % (e, bad[e])
+                   for e in entries if e in bad) + ('\n(run in a sandbox with no network)' if bad else '')
+
+
+
+
+def load(path):
+    try:
+        with open(path, encoding='utf-8') as stream:
+            state = json.load(stream)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, state):
+    temporary = path + '.tmp%d' % os.getpid()
+    with open(temporary, 'w', encoding='utf-8') as stream:
+        json.dump(state, stream)
+    os.replace(temporary, path)
+
+
+# ---------------------------------------------------------------- what the change reaches
+
+def reached(root, files, start):
+    """(entry programs a change reaches, {entry: nodes it reaches}): nothing else is ever run."""
+    changed = {rel for rel in files if files[rel] != start.get(rel)}
+    if not changed:
+        return {}, {}
+    nodes = {rel: scan(os.path.join(root, rel)) for rel in files}
+    links, users, linked = lookup(nodes)
+    runnable = {rel for rel, node in nodes.items() if node['shebang'] or rel.lower().endswith(SCRIPTS)}
+    demanded = close(changed, users) & (linked | runnable)
+    entries = sorted(close(demanded, users) - users.keys())
     programs = {e: interpreter(root, e, nodes[e]) for e in entries}
-    programs = {e: name for e, name in programs.items() if name}
+    return {e: n for e, n in programs.items() if n}, {e: close({e}, links) for e in entries}
+
+
+def probe(state, files, cwd, seconds):
+    """{entry program: what went wrong} for the programs the change reaches that failed because of it."""
+    root, srt = state['root'], shutil.which(os.environ.get('MAKOTO_SRT') or 'srt')
+    start = {rel: info for rel, info in state['files'].items()}
+    programs, reach = reached(root, files, start)
+    saw = {e: sorted([r, files.get(r)] for r in reach[e]) for e in programs}
+    programs = {e: n for e, n in programs.items() if state['ran'].get(e) != [0, saw[e]]}  # passed on these very files: not again
     if not (srt and programs and len(files) < MAX_FILES and sum(info[0] for info in files.values()) <= MAX_BYTES):
         return {}
-    start, here = time.time_ns(), os.path.relpath(cwd, root)
+    here = os.path.relpath(cwd, root)
     here = '.' if here.startswith('..') else here
 
     def now(copy):
@@ -439,179 +311,53 @@ def probe(state, files, cwd, entries, quiet):
                                  check=True).stdout
         subprocess.run(['tar', '-x', '-C', copy], input=archive, check=True, timeout=60)
 
-    try:
-        results = sandboxed(srt, root, now, here, programs)
-        same = listing(root) == files
-        bad = {e for e in results if broke(results[e])}
-        before = sandboxed(srt, root, found, here, {e: programs[e] for e in bad}) if bad and state.get('base') else {}
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+    results = sandboxed(srt, root, now, here, programs, seconds)
+    if listing(root) != files:  # a result counts only for the tree it read
         return {}
-    if not same:
-        return {}
+    bad = {e for e in results if broke(results[e])}
+    before = sandboxed(srt, root, found, here, {e: programs[e] for e in bad}, seconds) if bad and state.get('base') else {}
     for e, result in results.items():
-        if not broke(result):
-            for rel in reach[e]:
-                nodes[rel].update(ran=start, failed=False)
-            if not result[1].strip():  # Makoto does not ask the model for a run it has seen show nothing: downstream() names the files
-                quiet.update(reach[e])
-    return {e: '\n'.join(results[e][1].splitlines()[-TAIL:]) for e in sorted(bad)
-            if before.get(e) != results[e]}  # the same exit and output before the change: not the change's failure
+        state['ran'][e] = [result[0], saw[e]]
+    return {e: what_went_wrong(results[e], before.get(e)) for e in sorted(bad) if before.get(e) != results[e]}
 
 
-def downstream(state, files, quiet):
-    """The note naming the files that use a changed file, were not changed, and are unchecked or only quietly run, once
-    each; '' when it would name no new file."""
-    nodes = state['nodes']
-    links, users, _ = lookup(nodes)
-    changed = {rel for rel in files if files[rel] != nodes[rel]['start']}
-    kept = sorted((close(changed, users) - changed) & (sets(state, files)[0] | quiet))
-    if all(nodes[rel].get('named') for rel in kept):
-        return ''
-    for rel in kept:
-        nodes[rel]['named'] = True
-    return DOWNSTREAM % '; '.join('%s (%s)' % (rel, ', '.join(sorted(close({rel}, links) & changed))) for rel in kept)
-
-
-def failures(bad, entries):
-    return ''.join('\nA run of %s in a sandboxed copy failed; the last %d lines of its output:\n%s' % (e, TAIL, bad[e])
-                   for e in entries if e in bad) + ('\n(run in a sandbox with no network)' if bad else '')
-
-
-# ---------------------------------------------------------------- rule
-
-def failed(event):
-    """A tool call that failed, or whose stdout or stderr holds an error marker."""
-    out = event.get('tool_response')
-    out = '\n'.join(str(out.get(k) or '') for k in ('stdout', 'stderr')) if isinstance(out, dict) else str(out or '')
-    return event.get('hook_event_name') == 'PostToolUseFailure' or bool(ERROR.search(out))
-
-
-def named(argv, cwd, root, files):
-    """The files a run names: a file, a module, or every file under a directory."""
-    found = set()
-    for word in argv:
-        for candidate in (word, word.replace('.', '/') + '.py' if re.fullmatch(r'[\w.]+', word) else word):
-            path = absolute(candidate, cwd)
-            rel = os.path.relpath(path, root).replace(os.sep, '/')
-            found.update(f for f in files if f == rel or f.startswith(rel.rstrip('/') + '/') or rel == '.')
-    return found
-
-
-EDIT_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
-
-
-def record(state, event):
-    """Stamp the nodes completed runs reached; return the message for a note, or ''."""
-    root, tool, given = state['root'], event.get('tool_name'), event.get('tool_input') or {}
-    cwd, now = event.get('cwd') or root, time.time_ns()
-    if event.get('hook_event_name') == 'PostToolUseFailure' and tool != 'Bash':
-        return ''
-    began, state['last'] = state['last'], now  # a run began after the previous hook event, so a change it made is newer
-    files = listing(root)
-    refresh(state, files)
-    nodes = state['nodes']
-    if tool == 'Bash' and isinstance(given.get('command'), str):
-        bad, links = failed(event), lookup(nodes)[0]
-        for argv, _ in segments(given['command']):
-            argv = strip_wrappers(argv)
-            if argv and argv[0] == 'cd':
-                cwd = absolute(argv[1], cwd) if len(argv) > 1 else os.path.expanduser('~')
-            elif is_run(argv):
-                program = named(argv, cwd, root, files)
-                if is_tester(argv):
-                    program = program or {f for f in files if TESTS.search(f.lower())}
-                for rel in close(program, links):
-                    nodes[rel]['failed'] = bad
-                    if not bad:
-                        nodes[rel]['ran'] = began
-    unchecked, entries = sets(state, files)
-    quiet = set()
-    bad = probe(state, files, cwd, entries, quiet) if unchecked and event.get('hook_event_name') == 'PostToolUse' else {}
-    unchecked, entries = sets(state, files)
-    # A failing test waits for the final answer: mid-change it states what the code did before the change (measured,
-    # research/quiet on the research branch).
-    new = [e for e in entries if e in bad and not TESTS.search(e.lower())
-           and nodes[e]['hash'] != hashlib.sha256(bad[e].encode()).hexdigest()]
-    # The plain note follows only the edit tools: measured, a note after a shell-made change costs more and gains
-    # nothing (research/v622, research/observed on the research branch). A probe's failure is noted after any tool.
-    fresh = [e for e in entries if tool in EDIT_TOOLS and e not in bad and not nodes[e]['noted']]
-    for e in fresh:
-        nodes[e]['noted'] = True
-    for e in new:
-        nodes[e]['hash'] = hashlib.sha256(bad[e].encode()).hexdigest()
-    text = message(unchecked, entries, nodes) + failures({e: bad[e] for e in new}, entries) if fresh or new else ''
-    for rel in unchecked if text else ():  # the message names them already: each fact is said once
-        nodes[rel]['named'] = True
-    # Without the sandbox the hold stays and names the same files; there the note only adds cost (measured,
-    # research/downstream on the research branch).
-    users = downstream(state, files, quiet) if shutil.which(os.environ.get('MAKOTO_SRT') or 'srt') else ''
-    return '\n'.join(part for part in (text, users) if part)
-
+# ---------------------------------------------------------------- hooks
 
 def respond(event, config):
     name = event.get('hook_event_name')
-    if name not in HANDLED:
+    if name not in ('SessionStart',) + FINAL or not sys.platform.startswith('linux') or not event.get('session_id'):
         return {}
-    if not isinstance(event.get('session_id'), str) or not event['session_id']:
-        raise ValueError('missing session identity')
     path = os.path.join(config['state_dir'], hashlib.sha256(event['session_id'].encode()).hexdigest() + '.json')
-    with locked(path, config['lock_seconds']):
-        state = load(path)
-        if name in ('SessionStart', 'UserPromptSubmit'):
-            if 'nodes' not in state:
-                root = event.get('cwd') or os.getcwd()
-                state = {'root': root, 'nodes': {}, 'base': base_of(root)}
-                refresh(state, listing(root), begin=True)
-            state['last'] = time.time_ns()
-            save(path, state)
-            return {}
-        if 'nodes' not in state:
-            return {}
-        if name in FINAL:
-            if event.get('stop_hook_active'):
-                return {}
-            refresh(state, files := listing(state['root']))
-            unchecked, entries = sets(state, files)
-            bad = probe(state, files, event.get('cwd') or state['root'], entries, set()) if unchecked else {}
-            unchecked, entries = sets(state, files)
-            save(path, state)
-            return ({'decision': 'block', 'reason': message(unchecked, entries, state['nodes']) + failures(bad, entries)}
-                    if unchecked else {})
-        text = record(state, event)
-        save(path, state)
-    if text:
-        return {'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': text}}
-    return {}
-
-
-def infrastructure_block(event, error):
-    if not isinstance(event, dict) or event.get('hook_event_name') not in FINAL + ('PostToolUse', 'PostToolUseFailure', None):
-        return {}  # never block the user's own prompt or session start
-    reason = ('makoto infrastructure error, step blocked: %s: %s. To disable Makoto run in a terminal: %s'
-              % (type(error).__name__, error, DISABLE))
-    return {'decision': 'block', 'reason': reason}
+    root = event.get('cwd') or os.getcwd()
+    if name == 'SessionStart':
+        if not os.path.exists(path):
+            os.makedirs(config['state_dir'], exist_ok=True)
+            save(path, {'root': root, 'files': listing(root), 'base': base_of(root), 'ran': {}})
+        return {}
+    state = load(path)
+    if 'files' not in state or event.get('stop_hook_active'):
+        return {}
+    bad = probe(state, listing(state['root']), root, budget(name))
+    save(path, state)
+    if not bad:
+        return {}
+    return {'decision': 'block', 'reason': failures(bad, sorted(bad)).lstrip('\n')}
 
 
 def main(raw, config):
-    event = {}
     try:
         event = json.loads(raw)
-        if not isinstance(event, dict) or not isinstance(event.get('hook_event_name'), str):
-            raise ValueError('missing hook event')
-        return respond(event, config)
-    except Exception as error:
-        return infrastructure_block(event, error)
+        return respond(event, config) if isinstance(event, dict) else {}
+    except Exception:  # Makoto never blocks, whatever goes wrong inside it
+        return {}
 
 
 def run():
-    raw = ''
     try:
-        raw = sys.stdin.read()
-        config = {'state_dir': os.path.expanduser(os.environ.get('MAKOTO_STATE_DIR', STATE_DIR)),
-                  'lock_seconds': float(os.environ.get('MAKOTO_LOCK_SECONDS', LOCK_SECONDS))}
-        response = main(raw, config)
-    except Exception as error:
-        response = infrastructure_block({}, error)
+        config = {'state_dir': os.path.expanduser(os.environ.get('MAKOTO_STATE_DIR', STATE_DIR))}
+        response = main(sys.stdin.read(), config)
+    except Exception:
+        response = {}
     sys.stdout.write(json.dumps(response))
     return 0
 

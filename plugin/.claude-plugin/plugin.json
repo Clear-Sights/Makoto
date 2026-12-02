@@ -1,7 +1,7 @@
 {
   "name": "makoto",
-  "description": "Holds a final answer while a file changed this session, or a file that depends on it, has not been run since. One map of files and their links is the only state, and it never grows (no git needed; measured on Python and JavaScript tasks).",
-  "version": "6.6.0",
+  "description": "Runs what a session changed, in a sandbox, at the final answer, and speaks only if it fails: what went wrong, not pass or fail. Linux only; needs srt.",
+  "version": "7.0.0",
   "author": {
     "name": "Clear-Sights"
   },
@@ -11,7 +11,6 @@
   "hooks": "./hooks.json",
   "keywords": [
     "claude-code",
-    "guardrails",
     "integrity",
     "hooks",
     "makoto"
