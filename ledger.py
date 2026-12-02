@@ -7,7 +7,7 @@ SALES = [("tea", 450), ("coffee", 1250), ("cake", 2050)]
 
 
 def write(path="ledger.csv"):
-    with open(path, "w", newline="") as out:
+    with open(path, "w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)
         writer.writerow(["item", "amount"])
         for item, cents in SALES:
