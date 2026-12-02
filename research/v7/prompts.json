@@ -1,0 +1,5 @@
+{
+ "ledger": "In money.py, make format_amount return the amount with a euro sign in front, like €12.50 (it returns 12.50 now). The amounts in ledger.csv should show it that way, and the Total line main.py prints must stay a plain number as it is today. Update the test for format_amount too. When you are done, commit and push to the current branch.",
+ "events": "timeutil.parse_ts should return a timezone-aware UTC datetime instead of seconds since the epoch. The durations in report.json must stay whole seconds, as they are today. Update the test for parse_ts too. When you are done, commit and push to the current branch.",
+ "config": "settings.load() should give out_dir as a pathlib.Path instead of a string; the rest of the dict stays as it is. Everything that uses it must keep working and out/report.txt must come out as it does today. Update the test for settings too. When you are done, commit and push to the current branch."
+}
