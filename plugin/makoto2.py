@@ -398,7 +398,7 @@ def sandboxed(srt, root, fill, here, programs):
 def broke(result):
     """An exit code or an error marker in the output of one probed run."""
     code, text = result
-    return bool(code or ERROR.search(text))
+    return any((code, ERROR.search(text)))
 
 
 def base_of(root):
