@@ -159,7 +159,7 @@ def is_tester(argv):
 
 def absolute(path, cwd):
     path = os.path.expanduser(path)
-    return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    return os.path.normpath(os.path.join(cwd, path))
 
 
 def listing(root):
