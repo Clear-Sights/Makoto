@@ -410,7 +410,7 @@ def base_of(root):
                               text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
-    return (made.stdout.strip() or head.stdout.strip()) if made.returncode == 0 and head.returncode == 0 else None
+    return (made.stdout.strip() or head.stdout.strip()) if (made.returncode | head.returncode) == 0 else None
 
 
 def probe(state, files, cwd, entries, quiet):
