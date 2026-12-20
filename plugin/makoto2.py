@@ -130,10 +130,7 @@ def segments(command):
 def strip_wrappers(argv):
     while argv and (re.fullmatch(r'\w+=.*', argv[0]) or os.path.basename(argv[0]) in WRAPPERS
                     or argv[0] == 'timeout' and len(argv) > 1):
-        if argv[0] == 'timeout':
-            argv = argv[2:] if len(argv) > 2 else []
-        else:
-            argv = argv[1:]
+        argv = argv[2:] if argv[0] == 'timeout' else argv[1:]
     return argv
 
 
