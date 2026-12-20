@@ -217,9 +217,8 @@ def locked(path, wait):
 def load(path):
     try:
         with open(path, encoding='utf-8') as stream:
-            state = json.load(stream)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
+            return {**json.load(stream)}
+    except (OSError, ValueError, TypeError):
         return {}
 
 
