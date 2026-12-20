@@ -181,7 +181,7 @@ def listing(root):
                 break
     # A folder that holds CACHEDIR.TAG is a tool's cache (the Cache Directory Tagging Specification): not the user's files.
     caches = tuple(n[:-len('CACHEDIR.TAG')] for n in names if n.endswith('/CACHEDIR.TAG'))
-    names = [n for n in names if not n.startswith(caches)] if caches else names
+    names = [n for n in names if not n.startswith(caches)]
     result = {}
     for name in names[:MAX_FILES]:
         try:
