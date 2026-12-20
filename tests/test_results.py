@@ -3,6 +3,7 @@ The README shows each measured sheet as a table written from the workbook: `pyth
 and the test below fails when the README and the workbook differ."""
 import sys
 from pathlib import Path
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +41,26 @@ def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
     assert xlsx.read_xlsx(book) == rows
     assert xlsx.read_xlsx(book, with_filters=True) == (rows, refs)
     assert xlsx.read_xlsx(book, only='Third', with_filters=True) == (rows[2:], {})
+
+
+def test_prefixed_rows_and_cells_are_kept_alongside_unprefixed_ones(tmp_path):
+    book = tmp_path / 'prefixes.xlsx'
+    ns = xlsx.NS[1:-1]
+    sheet = f'<worksheet xmlns="{ns}" xmlns:s="{ns}"><sheetData>%s</sheetData></worksheet>'
+    cell = '<c r="A1" t="s"><v>0</v></c>'
+    with ZipFile(swapped_book(tmp_path)) as src, ZipFile(book, 'w') as dst:
+        for part in src.namelist():
+            data = src.read(part)
+            if part == 'xl/worksheets/sheet1.xml':
+                data = ET.tostring(ET.fromstring(data))
+            elif part == 'xl/worksheets/sheet2.xml':
+                data = sheet % f'<row r="1">{cell}</row><s:row r="2"><c r="A2"><v>2</v></c></s:row>'
+            elif part == 'xl/worksheets/sheet3.xml':
+                data = sheet % f'<row r="1">{cell}<s:c r="B1"><v>3</v></s:c></row>'
+            dst.writestr(part, data)
+    rows = [('First', [['two'], ['2']]), ('Second', [['two']]), ('Third', [['two', '3']])]
+    assert xlsx.read_xlsx(book) == rows
+    assert xlsx.read_xlsx(book, with_filters=True) == (rows, {'Second': 'A1:B2'})
 
 
 def test_only_internal_worksheet_relationships_are_followed(tmp_path):

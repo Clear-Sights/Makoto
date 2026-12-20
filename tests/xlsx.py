@@ -29,6 +29,9 @@ ROW = re.compile(r'<row r="\d+">(.*?)</row>', re.S)
 
 def fast(data, shared):
     """The rows of a sheet written by write_xlsx with shared strings, read by pattern; None for any other sheet."""
+    # The counts below would miss prefixed siblings of ordinary rows or cells.
+    if re.search(r':(?:row|c)\b', data):
+        return None
     rows = []
     for body in ROW.findall(data):
         found = SIMPLE.findall(body)
@@ -84,14 +87,14 @@ def read_xlsx(path, only=None, *, with_filters=False):
                       for si in ET.fromstring(z.read('xl/sharedStrings.xml'))]
         out, refs = [], {}
         for name, data in _sheets(z, only):
-            rows = fast(data.decode('utf-8'), shared)
-            if rows is None or with_filters:
-                sheet = ET.fromstring(data)
+            if not with_filters:
+                rows = fast(data.decode('utf-8'), shared)
+                if rows is not None:
+                    out.append((name, rows))
+                    continue
+            sheet = ET.fromstring(data)
             if with_filters:
                 _record_filter(refs, name, sheet)
-            if rows is not None:
-                out.append((name, rows))
-                continue
             rows = []
             for r in sheet.iter(NS + 'row'):
                 cells = []
