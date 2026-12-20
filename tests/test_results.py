@@ -63,6 +63,24 @@ def test_prefixed_rows_and_cells_are_kept_alongside_unprefixed_ones(tmp_path):
     assert xlsx.read_xlsx(book, with_filters=True) == (rows, {'Second': 'A1:B2'})
 
 
+def test_rows_without_numbers_and_tags_split_across_lines(tmp_path):
+    original = swapped_book(tmp_path)
+    book = tmp_path / 'whitespace.xlsx'
+    with ZipFile(original) as src, ZipFile(book, 'w') as dst:
+        for part in src.namelist():
+            data = src.read(part)
+            if part == 'xl/worksheets/sheet1.xml':
+                data = data.replace(b'<row r="1">', b'<row>')
+            elif part == 'xl/worksheets/sheet2.xml':
+                data = data.replace(b'<row ', b'<row\n')
+            elif part == 'xl/worksheets/sheet3.xml':
+                data = data.replace(b'<c ', b'<c\n')
+            dst.writestr(part, data)
+    rows = xlsx.read_xlsx(original)
+    assert xlsx.read_xlsx(book) == rows
+    assert xlsx.read_xlsx(book, with_filters=True) == (rows, xlsx.filtered(original))
+
+
 def test_only_internal_worksheet_relationships_are_followed(tmp_path):
     import pytest
 

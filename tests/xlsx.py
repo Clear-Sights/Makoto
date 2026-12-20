@@ -25,17 +25,19 @@ def col(ref):
 
 SIMPLE = re.compile(r'<c r="([A-Z]+)\d+" t="s"><v>(\d+)</v></c>')
 ROW = re.compile(r'<row r="\d+">(.*?)</row>', re.S)
+CELL_START = re.compile(r'<(?:[^\s<>/:]+:)?c(?=[\s/>])')
+ROW_START = re.compile(r'<(?:[^\s<>/:]+:)?row(?=[\s/>])')
 
 
 def fast(data, shared):
     """The rows of a sheet written by write_xlsx with shared strings, read by pattern; None for any other sheet."""
-    # The counts below would miss prefixed siblings of ordinary rows or cells.
-    if re.search(r':(?:row|c)\b', data):
+    # Comments and CDATA can contain text that looks like a tag.
+    if '<!' in data:
         return None
     rows = []
     for body in ROW.findall(data):
         found = SIMPLE.findall(body)
-        if len(found) != body.count('<c '):
+        if len(found) != len(CELL_START.findall(body)):
             return None
         cells = []
         for letters, n in found:
@@ -43,7 +45,7 @@ def fast(data, shared):
             cells += [''] * (i - len(cells) + 1)
             cells[i] = shared[int(n)]
         rows.append(cells)
-    return rows if data.count('<row ') == len(rows) else None
+    return rows if len(ROW_START.findall(data)) == len(rows) else None
 
 
 def _sheet_path(rel):
