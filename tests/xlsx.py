@@ -2,8 +2,10 @@
 """xlsx.py: read .xlsx workbooks with the standard library only.
   python3 xlsx.py --xlsx FILE    print each sheet as `## sheet` and its rows, tab-separated
   read_xlsx(path) -> [(sheet, [row, ...])]
+  read_xlsx(path, with_filters=True) -> (sheets, {sheet: autoFilter ref})
   filtered(path) -> {sheet: autoFilter ref}
 Copied from Clear-Sights/hub-reborn check.py."""
+import posixpath
 import re
 import sys
 import zipfile
@@ -40,26 +42,44 @@ def fast(data, shared):
     return rows if data.count('<row ') == len(rows) else None
 
 
-def read_xlsx(path, only=None):
-    """[(sheet name, [row, ...])] in workbook order, from a .xlsx, standard library only; only the sheet `only` when it is given."""
+def _sheets(z, only=None):
+    """Yield each sheet's name and XML in workbook order, following its relationship."""
+    targets = {r.get('Id'): r.get('Target') for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
+    for sh in ET.fromstring(z.read('xl/workbook.xml')).find(NS + 'sheets'):
+        name = sh.get('name')
+        if only is not None and name != only:
+            continue
+        target = posixpath.normpath(targets[sh.get(RNS + 'id')])
+        if not target.startswith(('/', 'xl/')):
+            target = posixpath.normpath('xl/' + target)
+        yield name, z.read(target.lstrip('/'))
+
+
+def _record_filter(refs, name, sheet):
+    f = sheet.find(NS + 'autoFilter')
+    if f is not None:
+        refs[name] = f.get('ref')
+
+
+def read_xlsx(path, only=None, *, with_filters=False):
+    """Read rows in workbook order, optionally with filter ranges. Set `only` to read one named sheet."""
     with zipfile.ZipFile(path) as z:
-        def xml(n):
-            return ET.fromstring(z.read(n))
-        shared = [''.join(t.text or '' for t in si.iter(NS + 't')) for si in xml('xl/sharedStrings.xml')] \
-            if 'xl/sharedStrings.xml' in z.namelist() else []
-        targets = {r.get('Id'): r.get('Target') for r in xml('xl/_rels/workbook.xml.rels')}
-        out = []
-        for sh in xml('xl/workbook.xml').find(NS + 'sheets'):
-            if only is not None and sh.get('name') != only:
-                continue
-            t = targets[sh.get(RNS + 'id')].lstrip('/')
-            data = z.read(t if t.startswith('xl/') else 'xl/' + t).decode('utf-8')
-            rows = fast(data, shared)
+        shared = []
+        if 'xl/sharedStrings.xml' in z.namelist():
+            shared = [''.join(t.text or '' for t in si.iter(NS + 't'))
+                      for si in ET.fromstring(z.read('xl/sharedStrings.xml'))]
+        out, refs = [], {}
+        for name, data in _sheets(z, only):
+            rows = fast(data.decode('utf-8'), shared)
+            if rows is None or with_filters:
+                sheet = ET.fromstring(data)
+            if with_filters:
+                _record_filter(refs, name, sheet)
             if rows is not None:
-                out.append((sh.get('name'), rows))
+                out.append((name, rows))
                 continue
             rows = []
-            for r in ET.fromstring(data).iter(NS + 'row'):
+            for r in sheet.iter(NS + 'row'):
                 cells = []
                 for c in r.iter(NS + 'c'):
                     i = col(c.get('r'))
@@ -72,19 +92,16 @@ def read_xlsx(path, only=None):
                     elif v is not None:
                         cells[i] = v.text or ''
                 rows.append(cells)
-            out.append((sh.get('name'), rows))
-        return out
+            out.append((name, rows))
+        return (out, refs) if with_filters else out
 
 
 def filtered(path):
     """{sheet name: autoFilter ref} of a .xlsx."""
     with zipfile.ZipFile(path) as z:
-        names = [sh.get('name') for sh in ET.fromstring(z.read('xl/workbook.xml')).find(NS + 'sheets')]
         found = {}
-        for i, n in enumerate(names, 1):
-            f = ET.fromstring(z.read('xl/worksheets/sheet%d.xml' % i)).find(NS + 'autoFilter')
-            if f is not None:
-                found[n] = f.get('ref')
+        for name, data in _sheets(z):
+            _record_filter(found, name, ET.fromstring(data))
         return found
 
 

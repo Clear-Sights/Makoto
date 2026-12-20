@@ -3,6 +3,7 @@ The README shows each measured sheet as a table written from the workbook: `pyth
 and the test below fails when the README and the workbook differ."""
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xlsx  # noqa: E402
@@ -10,9 +11,33 @@ import xlsx  # noqa: E402
 BOOK = Path(__file__).resolve().parents[1] / 'RESEARCH.xlsx'
 
 
+def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
+    book = tmp_path / 'swapped.xlsx'
+    ns = xlsx.NS[1:-1]
+    with ZipFile(book, 'w') as z:
+        z.writestr('xl/workbook.xml', f'<workbook xmlns="{ns}" xmlns:r="{xlsx.RNS[1:-1]}"><sheets>'
+                   '<sheet name="First" r:id="a"/><sheet name="Second" r:id="b"/><sheet name="Third" r:id="c"/>'
+                   '</sheets></workbook>')
+        z.writestr('xl/_rels/workbook.xml.rels', '<Relationships>'
+                   '<Relationship Id="b" Target="/xl/worksheets/sheet1.xml"/>'
+                   '<Relationship Id="a" Target="./worksheets/sheet2.xml"/>'
+                   '<Relationship Id="c" Target="worksheets/../worksheets/sheet3.xml"/>'
+                   '</Relationships>')
+        z.writestr('xl/sharedStrings.xml', f'<sst xmlns="{ns}"><si><t>two</t></si></sst>')
+        sheet = f'<worksheet xmlns="{ns}"><sheetData><row r="1">%s</row></sheetData>%s</worksheet>'
+        z.writestr('xl/worksheets/sheet1.xml', sheet % ('<c r="A1" t="s"><v>0</v></c>', '<autoFilter ref="A1:B2"/>'))
+        z.writestr('xl/worksheets/sheet2.xml', sheet % ('<c r="A1"><v>1</v></c>', '<autoFilter ref="A1:C3"/>'))
+        z.writestr('xl/worksheets/sheet3.xml', sheet % ('<c r="A1"><v>3</v></c>', ''))
+    rows = [('First', [['1']]), ('Second', [['two']]), ('Third', [['3']])]
+    refs = {'First': 'A1:C3', 'Second': 'A1:B2'}
+    assert xlsx.filtered(book) == refs
+    assert xlsx.read_xlsx(book) == rows
+    assert xlsx.read_xlsx(book, with_filters=True) == (rows, refs)
+    assert xlsx.read_xlsx(book, only='Third', with_filters=True) == (rows[2:], {})
+
+
 def test_sheets_are_sorted_unique_and_filtered():
-    sheets = xlsx.read_xlsx(BOOK)
-    ref = xlsx.filtered(BOOK)
+    sheets, ref = xlsx.read_xlsx(BOOK, with_filters=True)
     for name, rows in sheets:
         assert name in ref, name + ': no autoFilter'
         if name == 'Superseded':
