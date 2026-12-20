@@ -144,8 +144,8 @@ def is_run(argv):
     if name in SUBCOMMANDS:
         return argv[1:2] != [] and argv[1] in SUBCOMMANDS[name]
     if RUNTIMES.match(name) and not (name.startswith('python') and argv[1:3] in (['-m', 'pip'], ['-m', 'venv'])):
-        return not any(a in ('--version', '-V', '--help', '-h') for a in argv[1:2])
-    return argv[0].startswith(('./', '../', '/')) and '/' in argv[0]
+        return set(argv[1:2]).isdisjoint(('--version', '-V', '--help', '-h'))
+    return argv[0].startswith(('./', '../', '/'))
 
 
 def is_tester(argv):
