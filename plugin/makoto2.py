@@ -275,10 +275,9 @@ def close(seeds, edges):
     """The seeds and everything reached from them along edges."""
     order, seen = list(seeds), set(seeds)
     for item in order:
-        for other in edges.get(item, ()):
-            if other not in seen:
-                seen.add(other)
-                order.append(other)
+        fresh = set(edges.get(item, ())) - seen
+        seen |= fresh
+        order.extend(fresh)
     return seen
 
 
