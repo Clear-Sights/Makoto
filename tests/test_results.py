@@ -11,7 +11,7 @@ import xlsx  # noqa: E402
 BOOK = Path(__file__).resolve().parents[1] / 'RESEARCH.xlsx'
 
 
-def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
+def swapped_book(tmp_path, first='Target="./worksheets/sheet2.xml"'):
     book = tmp_path / 'swapped.xlsx'
     ns = xlsx.NS[1:-1]
     with ZipFile(book, 'w') as z:
@@ -19,8 +19,9 @@ def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
                    '<sheet name="First" r:id="a"/><sheet name="Second" r:id="b"/><sheet name="Third" r:id="c"/>'
                    '</sheets></workbook>')
         z.writestr('xl/_rels/workbook.xml.rels', '<Relationships>'
-                   '<Relationship Id="b" Target="/xl/worksheets/sheet1.xml"/>'
-                   '<Relationship Id="a" Target="./worksheets/sheet2.xml"/>'
+                   f'<Relationship Id="b" Type="{xlsx.RNS[1:-1]}/worksheet" TargetMode="Internal" '
+                   'Target="/xl/worksheets/sheet1.xml"/>'
+                   f'<Relationship Id="a" {first}/>'
                    '<Relationship Id="c" Target="worksheets/../worksheets/sheet3.xml"/>'
                    '</Relationships>')
         z.writestr('xl/sharedStrings.xml', f'<sst xmlns="{ns}"><si><t>two</t></si></sst>')
@@ -28,12 +29,38 @@ def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
         z.writestr('xl/worksheets/sheet1.xml', sheet % ('<c r="A1" t="s"><v>0</v></c>', '<autoFilter ref="A1:B2"/>'))
         z.writestr('xl/worksheets/sheet2.xml', sheet % ('<c r="A1"><v>1</v></c>', '<autoFilter ref="A1:C3"/>'))
         z.writestr('xl/worksheets/sheet3.xml', sheet % ('<c r="A1"><v>3</v></c>', ''))
+    return book
+
+
+def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
+    book = swapped_book(tmp_path)
     rows = [('First', [['1']]), ('Second', [['two']]), ('Third', [['3']])]
     refs = {'First': 'A1:C3', 'Second': 'A1:B2'}
     assert xlsx.filtered(book) == refs
     assert xlsx.read_xlsx(book) == rows
     assert xlsx.read_xlsx(book, with_filters=True) == (rows, refs)
     assert xlsx.read_xlsx(book, only='Third', with_filters=True) == (rows[2:], {})
+
+
+def test_only_internal_worksheet_relationships_are_followed(tmp_path):
+    import pytest
+
+    for first in ('TargetMode="External" Target="worksheets/sheet2.xml"',
+                  f'Type="{xlsx.RNS[1:-1]}/styles" Target="worksheets/sheet2.xml"',
+                  'Target="part?x/../worksheets/sheet2.xml"',
+                  'Target="part#x/../worksheets/sheet2.xml"',
+                  'Target="//xl/worksheets/sheet2.xml"',
+                  'Target="/../xl/worksheets/sheet2.xml"',
+                  'Target="../../xl/worksheets/sheet2.xml"'):
+        book = swapped_book(tmp_path, first)
+        assert xlsx.read_xlsx(book, only='Second', with_filters=True) == ([('Second', [['two']])], {'Second': 'A1:B2'})
+        for read in (xlsx.read_xlsx, xlsx.filtered):
+            with pytest.raises(ValueError):
+                read(book)
+    # The absolute target is missing even though xl/worksheets/sheet2.xml exists.
+    book = swapped_book(tmp_path, 'Target="/worksheets/sheet2.xml"')
+    with pytest.raises(KeyError):
+        xlsx.filtered(book)
 
 
 def test_sheets_are_sorted_unique_and_filtered():

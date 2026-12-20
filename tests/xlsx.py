@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 RNS = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+WORKSHEET = RNS[1:-1] + '/worksheet'
 
 
 def col(ref):
@@ -42,17 +43,30 @@ def fast(data, shared):
     return rows if data.count('<row ') == len(rows) else None
 
 
+def _sheet_path(rel):
+    """Resolve an internal worksheet target relative to xl/workbook.xml."""
+    target = rel.get('Target', '')
+    if (rel.get('TargetMode', 'Internal') != 'Internal' or rel.get('Type', WORKSHEET) != WORKSHEET
+            or '//' in target or any(c in target for c in ':?#\\') or posixpath.basename(target) in ('', '.', '..')):
+        raise ValueError('Expected an internal worksheet relationship')
+    target = re.sub(r'^(?:\./)+', '', target)
+    if not target.startswith(('/', 'xl/')):
+        target = 'xl/' + target
+    # Normalize as a ZIP member so that a leading / cannot hide an escape above the package root.
+    path = posixpath.normpath(target.lstrip('/'))
+    if path == '..' or path.startswith('../'):
+        raise ValueError('Worksheet target escapes the package')
+    return path
+
+
 def _sheets(z, only=None):
     """Yield each sheet's name and XML in workbook order, following its relationship."""
-    targets = {r.get('Id'): r.get('Target') for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
+    relationships = {r.get('Id'): r for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
     for sh in ET.fromstring(z.read('xl/workbook.xml')).find(NS + 'sheets'):
         name = sh.get('name')
         if only is not None and name != only:
             continue
-        target = posixpath.normpath(targets[sh.get(RNS + 'id')])
-        if not target.startswith(('/', 'xl/')):
-            target = posixpath.normpath('xl/' + target)
-        yield name, z.read(target.lstrip('/'))
+        yield name, z.read(_sheet_path(relationships[sh.get(RNS + 'id')]))
 
 
 def _record_filter(refs, name, sheet):
