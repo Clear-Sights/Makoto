@@ -139,7 +139,7 @@ a busy lock is waited for.
 
 Each row is 40 fresh tasks (Claude Code 2.1.323). The tasks were built for these tests, so they show what Makoto
 does on tasks of these kinds and no more. The records, and every `research/` folder this page names, are at the tag
-`archive/research`. This version is 6.6.0; the newest one measured is 6.5.
+`archive/research`. This version is 6.6.1; the newest one measured is 6.5.
 
 **6.5 with the sandbox runtime installed,** against 6.2.1, which had no sandboxed check. These rows
 are the merged 6.5.0's own run (`research/v650/`); the run before it, on the build it came from, agrees in every

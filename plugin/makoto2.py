@@ -575,6 +575,7 @@ def respond(event, config):
         if name in FINAL:
             if event.get('stop_hook_active'):
                 return {}
+            state['last'] = time.time_ns() if name == 'Stop' else state['last']  # a run it asks for begins after it
             refresh(state, files := listing(state['root']))
             unchecked, entries = sets(state, files)
             bad = probe(state, files, event.get('cwd') or state['root'], entries, set()) if unchecked else {}

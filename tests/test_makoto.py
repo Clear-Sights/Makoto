@@ -127,6 +127,15 @@ def test_a_changed_data_file_is_checked_by_a_run_of_the_program_it_names_and_is_
     assert s.stop() == {}
 
 
+def test_the_first_run_after_a_hold_clears_a_change_no_tool_made(tmp_path):
+    s = Session(tmp_path, True, {'index.js': 'console.log(1)\n', 'package.json': '{"main": "index.js", "version": "1.0.0"}'})
+    s.real = True
+    s.put('package.json', '{"main": "index.js", "version": "1.0.10"}')
+    assert s.stop() == {'decision': 'block', 'reason': hold(['index.js'], ['index.js'])}
+    s.sh('node index.js')
+    assert s.stop() == {}
+
+
 def test_a_data_file_that_names_no_program_by_its_path_is_never_held(s):
     s.put('notes.md', 'hello\n')
     s.put('app/index.js', 'console.log(1)\n')
