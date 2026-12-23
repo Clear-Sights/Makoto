@@ -37,10 +37,9 @@ def test_rows_and_filters_follow_the_sheet_relationships(tmp_path):
     book = swapped_book(tmp_path)
     rows = [('First', [['1']]), ('Second', [['two']]), ('Third', [['3']])]
     refs = {'First': 'A1:C3', 'Second': 'A1:B2'}
-    assert xlsx.filtered(book) == refs
     assert xlsx.read_xlsx(book) == rows
-    assert xlsx.read_xlsx(book, with_filters=True) == (rows, refs)
-    assert xlsx.read_xlsx(book, only='Third', with_filters=True) == (rows[2:], {})
+    assert xlsx.read_with_filters(book) == (rows, refs)
+    assert xlsx.read_with_filters(book, only='Third') == (rows[2:], {})
 
 
 def test_prefixed_rows_and_cells_are_kept_alongside_unprefixed_ones(tmp_path):
@@ -60,7 +59,7 @@ def test_prefixed_rows_and_cells_are_kept_alongside_unprefixed_ones(tmp_path):
             dst.writestr(part, data)
     rows = [('First', [['two'], ['2']]), ('Second', [['two']]), ('Third', [['two', '3']])]
     assert xlsx.read_xlsx(book) == rows
-    assert xlsx.read_xlsx(book, with_filters=True) == (rows, {'Second': 'A1:B2'})
+    assert xlsx.read_with_filters(book) == (rows, {'Second': 'A1:B2'})
 
 
 def test_rows_without_numbers_and_tags_split_across_lines(tmp_path):
@@ -78,7 +77,7 @@ def test_rows_without_numbers_and_tags_split_across_lines(tmp_path):
             dst.writestr(part, data)
     rows = xlsx.read_xlsx(original)
     assert xlsx.read_xlsx(book) == rows
-    assert xlsx.read_xlsx(book, with_filters=True) == (rows, xlsx.filtered(original))
+    assert xlsx.read_with_filters(book) == xlsx.read_with_filters(original)
 
 
 def test_only_internal_worksheet_relationships_are_followed(tmp_path):
@@ -92,18 +91,17 @@ def test_only_internal_worksheet_relationships_are_followed(tmp_path):
                   'Target="/../xl/worksheets/sheet2.xml"',
                   'Target="../../xl/worksheets/sheet2.xml"'):
         book = swapped_book(tmp_path, first)
-        assert xlsx.read_xlsx(book, only='Second', with_filters=True) == ([('Second', [['two']])], {'Second': 'A1:B2'})
-        for read in (xlsx.read_xlsx, xlsx.filtered):
-            with pytest.raises(ValueError):
-                read(book)
+        assert xlsx.read_with_filters(book, only='Second') == ([('Second', [['two']])], {'Second': 'A1:B2'})
+        with pytest.raises(ValueError):
+            xlsx.read_with_filters(book)
     # The absolute target is missing even though xl/worksheets/sheet2.xml exists.
     book = swapped_book(tmp_path, 'Target="/worksheets/sheet2.xml"')
     with pytest.raises(KeyError):
-        xlsx.filtered(book)
+        xlsx.read_with_filters(book)
 
 
 def test_sheets_are_sorted_unique_and_filtered():
-    sheets, ref = xlsx.read_xlsx(BOOK, with_filters=True)
+    sheets, ref = xlsx.read_with_filters(BOOK)
     for name, rows in sheets:
         assert name in ref, name + ': no autoFilter'
         if name == 'Superseded':
