@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "makoto",
-      "version": "6.6.1",
+      "version": "6.7.0",
       "source": "./plugin",
       "description": "Tells Claude when a file changed since it read it, with the lines that no longer hold, and when it wrote down a web address nothing gave it. Silent the rest of the time.",
       "category": "workflow",

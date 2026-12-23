@@ -36,8 +36,8 @@ same to the byte with Makoto and without, and a tool call took 20 to 50 ms longe
 line that also stands elsewhere in the file is not noticed. It can't see a change until the next tool call or message.
 
 **State:** one small file for each file read, holding the lines that were shown, in a folder for each session and helper under
-`~/.claude/makoto_state` (`MAKOTO_STATE_DIR` moves it); a folder not used for a month is removed. The code is `plugin/makoto.py`. It runs no program, calls no model and
-uses no network.
+`~/.claude/makoto_state` (`MAKOTO_STATE_DIR` moves it); a folder not used for a month is removed. The code is
+`plugin/makoto.py`. It runs no program, calls no model and uses no network.
 
 # The check for unrun changes, off by default
 
@@ -182,7 +182,7 @@ a busy lock is waited for.
 
 Each row is 40 fresh tasks (Claude Code 2.1.323). The tasks were built for these tests, so they show what Makoto
 does on tasks of these kinds and no more. The records, and every `research/` folder this page names, are at the tag
-`archive/research`. This version is 6.6.1; the newest one measured is 6.5.
+`archive/research`. This version is 6.7.0; the newest one measured is 6.5.
 
 **6.5 with the sandbox runtime installed,** against 6.2.1, which had no sandboxed check. These rows
 are the merged 6.5.0's own run (`research/v650/`); the run before it, on the build it came from, agrees in every
