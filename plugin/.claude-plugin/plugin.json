@@ -1,6 +1,6 @@
 {
   "name": "makoto",
-  "description": "Tells Claude when a file changed since it read it, with the lines that no longer hold. Silent the rest of the time.",
+  "description": "Tells Claude when a file changed since it read it, with the lines that no longer hold, and when it wrote down a web address nothing gave it. Silent the rest of the time.",
   "version": "6.6.1",
   "author": {
     "name": "Clear-Sights"

@@ -191,3 +191,53 @@ def test_a_month_old_state_goes_and_nothing_else(s):
         os.utime(folder, (1, 1))
     s.hook('UserPromptSubmit', prompt='go on')
     assert mine.exists() and other.exists() and not old.exists()
+
+
+def rows(s, *given):
+    """The session's transcript: (type, content) rows, as Claude Code writes them."""
+    path = s.tmp / 'transcript.jsonl'
+    path.write_text(''.join(json.dumps({'type': kind, 'message': {'content': content}, **more}) + '\n' for kind, content, more in given), encoding='utf-8')
+    return {'transcript_path': str(path)}
+
+
+def write(s, text, **fields):
+    return s.hook(tool_name='Write', tool_input={'file_path': str(s.cwd / 'page.md'), 'content': text}, **fields)
+
+
+def made_up(*addresses):
+    return 'In nothing you were shown, so maybe made up: %s. Open it or take it out.' % ', '.join(addresses)
+
+
+def test_an_address_the_model_made_up_is_told(s):
+    own = rows(s, ('user', 'write the page', {}), ('assistant', [{'type': 'tool_use', 'input': {'content': 'https://made.dev/guide'}}], {}))
+    assert write(s, 'See [the guide](https://made.dev/guide).\n', **own) == made_up('https://made.dev/guide')
+    heredoc = "cat > page.md <<'E'\nhttps://made.dev/guide\nE"
+    assert s.hook(tool_name='Bash', tool_input={'command': heredoc}, tool_response={'stdout': ''}, **own) == made_up('https://made.dev/guide')
+
+
+@pytest.mark.parametrize('row', [
+    ('user', 'link https://made.dev/guide there', {}),
+    ('user', [{'type': 'tool_result', 'content': 'found: https://made.dev/guide.'}], {}),
+    ('user', [{'type': 'tool_result', 'content': 'the page says hello'}], {'toolUseResult': {'code': 200, 'url': 'https://made.dev/guide'}})])
+def test_silent_on_an_address_it_was_given_or_opened(s, row):
+    assert write(s, 'https://made.dev/guide\n', **rows(s, row)) == ''
+
+
+def test_a_page_that_did_not_open_does_not_count(s):
+    missing = ('user', [{'type': 'tool_result', 'content': 'HTTP 404'}], {'toolUseResult': {'code': 404, 'url': 'https://made.dev/guide'}})
+    assert write(s, 'https://made.dev/guide\n', **rows(s, missing)) == made_up('https://made.dev/guide')
+
+
+@pytest.mark.parametrize('text', ['https://api.example.com/v1/x', 'http://localhost:80/x', 'http://127.0.0.1:8000/x', 'https://site.test/x', 'https://made.dev', 'https://{host}/x', 'https://made.dev/%s/x'])
+def test_silent_on_an_address_meant_as_an_example(s, text):
+    assert write(s, text + '\n', **rows(s, ('user', 'go', {}))) == ''
+
+
+def test_silent_on_an_address_the_edit_found_there(s):
+    edit = {'file_path': str(s.cwd / 'page.md'), 'old_string': 'https://made.dev/guide a', 'new_string': 'https://made.dev/guide b'}
+    assert s.hook(tool_name='Edit', tool_input=edit, **rows(s, ('user', 'go', {}))) == ''
+
+
+def test_silent_where_it_cannot_tell(s):
+    assert write(s, 'https://made.dev/guide\n') == ''
+    assert write(s, 'https://made.dev/guide\n', agent_id='a1', **rows(s, ('user', 'go', {}))) == ''

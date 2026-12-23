@@ -1,4 +1,5 @@
-"""Makoto: says when a file changed since the session read it, with the lines that no longer hold. Otherwise it says nothing.
+"""Makoto: says when a file changed since the session read it, with the lines that no longer hold, and when the session wrote
+down a web address that stood in nothing it was shown. Otherwise it says nothing.
 
 One hook event on stdin; at most one note on stdout. Kept for each session (and each helper in it): one small file for each file
 read, holding the lines that were shown and the file's modified time then. A file whose time moved is compared: lines that were shown
@@ -16,6 +17,8 @@ MOST = 262144  # bytes of a file or an output looked at
 TOLD = 10      # changed lines one note shows; past that it only names the file
 WIDE = 400     # characters of a line shown
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+ADDRESS = re.compile(r'https?://[\w-]+(?:\.[\w-]+)+(?::\d+)?/[^\s<>"\'`)\]}|\\,;]+')  # with a path: a bare site is known or not
+MADE_UP = re.compile(r'//(?:[\d.]+|[^/]*\bexample\.\w+|[^/]*\.(?:test|invalid|example|local|localhost))[:/]|[{$%]')  # meant as examples
 WHOLE = ('Read', 'Write')  # after these it knows all it was shown of the file
 
 
@@ -55,6 +58,34 @@ def change(gone, now, known):
     from difflib import get_close_matches
     new = [x for x in dict.fromkeys(now) if x not in known]
     return ''.join('\n- %s%s' % (line[:WIDE], ''.join('\n+ ' + x[:WIDE] for x in get_close_matches(line, new, 1))) for line in gone)
+
+
+def shown_in(row, held):
+    """Which of the addresses HELD a row of the transcript showed the session: not what the model wrote itself."""
+    row = json.loads(row) if held else {}
+    if row.get('type') in (None, 'assistant', 'call-started'):
+        return set()
+    page = row.get('toolUseResult')
+    opened = str(page.get('url')) if isinstance(page, dict) and 200 <= int(page.get('code') or 0) < 400 else ''
+    text = '\n'.join([opened] + strings((row.get('message') or {}).get('content') if 'message' in row else row))
+    return {u for u in held if u in text}
+
+
+def unsourced(event):
+    """Addresses the call wrote into a file that stood in nothing the session was shown: no prompt, no tool's answer, no page it opened."""
+    given, tool = event.get('tool_input') or {}, event.get('tool_name')
+    if event.get('agent_id') or not (tool in EDITS or tool == 'Bash' and '<<' in str(given.get('command'))):
+        return []  # a helper's own answers stand in no transcript a hook is given
+    before = '\n'.join(strings({k: v for k, v in given.items() if k.startswith('old')}))
+    left = {u.rstrip('.:*_') for u in ADDRESS.findall('\n'.join(strings(given))) if not MADE_UP.search(u)}
+    left = {u for u in left if u not in before}
+    for wait in (0, 0.5):  # the last answer may not be written down yet
+        if left:
+            time.sleep(wait)
+            with open(event['transcript_path'], encoding='utf-8') as rows:
+                for row in rows:
+                    left -= shown_in(row, [u for u in left if u in row])
+    return sorted(left)
 
 
 def note(event, state):
@@ -109,11 +140,18 @@ def note(event, state):
             fresh = [x for x in dict.fromkeys(lines(path) or ()) if x in seen and x not in had]
             if fresh:
                 keep(folder, path, shown + fresh, stamp)
+    try:
+        made = unsourced(event)
+    except (OSError, ValueError, KeyError):
+        made = []
+    if made:
+        said.append('In nothing you were shown, so maybe made up: %s. Open it or take it out.' % ', '.join(made[:TOLD]))
     return '\n'.join(said + (['Changed while that ran, and you had read them: %s.' % ', '.join(ran[:TOLD])] if ran else []))
 
 
 def run():
     if os.environ.get('MAKOTO_HOLD'):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import makoto2
         return makoto2.run()
     try:

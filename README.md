@@ -1,7 +1,8 @@
 # Makoto
 
-Makoto tells Claude Code when a file changed since it read it, with the lines that no longer hold. It is meant to be a
-simple thing that helps a little: the rest of the time it says nothing and costs next to nothing.
+Makoto tells Claude Code when a file changed since it read it, with the lines that no longer hold, and when it wrote down a
+web address that nothing gave it. It is meant to be a simple thing that helps a little: the rest of the time it says nothing
+and costs next to nothing.
 
     /plugin install makoto --marketplace Clear-Sights/Makoto
 
@@ -18,11 +19,14 @@ file while Claude works.
 - After a tool call, or with your next message: a line it was shown is no longer in the file. Each change is told once.
 - A shell command that changed files it does not name (a formatter, a switch of branch) gets one line with their names.
 - A long change is named and not shown: `read it again`.
+- Claude wrote a web address into a file, and it stood in no message, no tool's answer and no page Claude opened: `In nothing
+  you were shown, so maybe made up: https://… Open it or take it out.` Each address is told once.
 
 **When it is silent**
 
 - Claude's own edits, and commands that name the file they change.
 - A change to lines Claude was never shown, lines only added, and a file touched but the same.
+- An address without a path, an example address (`example.com`, `localhost`), and an address a helper wrote.
 - A file that was only run or listed. It counts as read when its lines stood in a tool's answer, or Claude wrote them.
 
 **What it costs**, tried with a stand-in for the model: where nothing changed under it, every request Claude Code sent was the
