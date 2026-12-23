@@ -32,7 +32,7 @@ It needs no git, edits nothing in your tree and calls no model.
 
 ## The map
 
-Makoto's whole state is one map of the files under the working directory.
+Makoto's state is one map of the files under the working directory, and the commit the session began from (see State).
 
 - **Node**, one per file: its size and modified time at session start, the start time of the last successful run
   that reached it, a failed flag, and a noted flag (set on an entry program an earlier note named), the hash of the last probe failure noted for it, and a named flag (set when a note has named it as an unchanged user of a changed file).
@@ -120,8 +120,9 @@ the check instead of asking Claude to:
 
 ## State
 
-One JSON file per session, `~/.claude/makoto2_state/<sha256 of session id>.json`, written under a lock: the map and
-nothing else. No list of runs, reads, notes or unpaid files. It never grows with the session; its size is bounded by
+One JSON file per session, `~/.claude/makoto2_state/<sha256 of session id>.json`, written under a lock: the map, and
+the commit that holds the tree as the session found it (none outside git). No list of runs, reads, notes or unpaid
+files. It never grows with the session; its size is bounded by
 the tree's files (at most 20,000, skipping only `.git`, `node_modules`, `__pycache__`, `.venv` and `venv` by name, any folder that holds a
 `CACHEDIR.TAG` file (a tool's cache, such as `.pytest_cache`),
 and files git ignores) and their links. `MAKOTO_STATE_DIR` moves it; `MAKOTO_LOCK_SECONDS` (default 3) sets how long
@@ -130,9 +131,10 @@ a busy lock is waited for.
 ## What is measured
 
 Each row is 40 fresh tasks (Claude Code 2.1.323). The tasks were built for these tests, so they show what Makoto
-does on tasks of these kinds and no more. The records are at the tag `archive/research`.
+does on tasks of these kinds and no more. The records, and every `research/` folder this page names, are at the tag
+`archive/research`. This version is 6.6.0; the newest one measured is 6.5.
 
-**This version (6.5) with the sandbox runtime installed,** against 6.2.1, which had no sandboxed check. These rows
+**6.5 with the sandbox runtime installed,** against 6.2.1, which had no sandboxed check. These rows
 are the merged 6.5.0's own run (`research/v650/`); the run before it, on the build it came from, agrees in every
 cell (`research/downstream/`). The rows are the first table of this page (sheet `Sandbox 6.5` of `RESEARCH.xlsx`).
 
