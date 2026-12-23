@@ -116,6 +116,39 @@ def test_markdown_is_not_demanded(s):
     assert s.stop() == {}
 
 
+def test_a_changed_data_file_is_checked_by_a_run_of_the_program_it_names_and_is_not_run_itself(s):
+    s.real = True
+    s.put('index.js', 'console.log(1)\n')
+    s.call('Write', {'file_path': 'index.js'})
+    s.sh('node index.js')
+    s.edit('package.json', '{"main": "index.js", "version": "1.0.1"}')
+    assert s.stop() == {'decision': 'block', 'reason': hold(['index.js'], ['index.js'])}
+    s.sh('node index.js')
+    assert s.stop() == {}
+
+
+def test_a_data_file_that_names_no_program_by_its_path_is_never_held(s):
+    s.put('notes.md', 'hello\n')
+    s.put('app/index.js', 'console.log(1)\n')
+    s.call('Write', {'file_path': 'app/index.js'})
+    s.sh('node app/index.js')
+    assert s.edit('settings.json', '{"last": "notes.md", "server": "index.js"}') == {}
+    assert s.stop() == {}
+
+
+def test_a_page_that_names_a_program_is_not_run_when_the_program_changes(s):
+    s.put('README.md', '# Use\n\nimport app\n\n"app.py"\n')
+    assert s.edit('app.py')['hookSpecificOutput']['additionalContext'] == hold(['app.py'], ['app.py'])
+    s.sh('python3 app.py')
+    assert s.stop() == {}
+
+
+def test_what_is_in_the_trash_is_not_the_sessions_work(tmp_path):
+    s = Session(tmp_path, False)
+    s.put('.Trash/install.sh', SH)
+    assert s.stop() == {}
+
+
 def test_a_start_out_of_time_lists_files_without_links_and_still_holds_a_changed_script(tmp_path):
     """A tree too large to read within the start's time (here the time is none): the start answers, every file is listed,
     none is read for links. A changed script is held as ever; the reach through a file the start did not read is lost."""

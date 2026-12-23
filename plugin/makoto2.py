@@ -66,7 +66,7 @@ FINAL = ('Stop', 'SubagentStop')
 HANDLED = FINAL + ('PostToolUse', 'PostToolUseFailure', 'SessionStart', 'UserPromptSubmit')
 INTERPRETERS = {'.py': 'python3', '.js': 'node', '.mjs': 'node', '.cjs': 'node', '.rb': 'ruby', '.pl': 'perl',
                 '.php': 'php', '.sh': 'sh', '.bash': 'bash'}
-SKIP_DIRS = frozenset(('.git', 'node_modules', '__pycache__', '.venv', 'venv'))  # other build output: only when git ignores it
+SKIP_DIRS = frozenset(('.git', 'node_modules', '__pycache__', '.venv', 'venv', '.Trash'))  # other build output: only when git ignores it
 
 RUNTIMES = re.compile(r'(?:python[\d.]*|pypy\d*|node|nodejs|deno|bun|ruby|perl|php|lua|Rscript|java|dotnet|make|gmake|'
                       r'pytest|py\.test|jest|vitest|mocha|tox|sh|bash|zsh|fish|pwsh|tclsh[\d.]*)\Z')
@@ -84,6 +84,8 @@ QUOTED = re.compile(r'[\'"]([^\'"\s]+\.\w+)[\'"]')
 WRITES = re.compile(r'>|[\'"][wa][bt+]*[\'"]|\b(?:write\w*|dump\w*|save\w*|to_csv|to_json)\b')
 SCRIPTS = ('.py', '.js', '.mjs', '.cjs', '.ts', '.sh', '.bash', '.zsh', '.rb', '.pl', '.php', '.lua', '.r', '.ps1',
            '.jl', '.tcl', '.awk')
+DATA = ('.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.xml')  # never run: checked by the programs they name
+PROSE = ('.md', '.rst', '.txt', '.html', '.css', '.svg')  # never run, and what they name shows nothing of a change to them
 TOKEN = re.compile(r'[\w@\-]+(?:[./][\w\-]+)*')
 TESTS = re.compile(r'(?:^|/)(?:tests?|spec|__tests__)/|(?:test|spec)[^/]*$')
 SHELL = re.compile(r'#!.*\b(?:ba|z|da|k)?sh\b')
@@ -240,6 +242,8 @@ def scan(path):
         return result
     text = data.decode('utf-8', 'replace')
     result['shebang'] = text.startswith('#!')
+    if path.lower().endswith(PROSE) and not result['shebang']:
+        return result
     names = [t for m in IMPORT.finditer(text) for t in TOKEN.findall(m.group(1) or m.group(2)) if t not in NOISE]
     result['uses'] = list(dict.fromkeys(names))[:200]
     shell = path.endswith(('.sh', '.bash', '.zsh')) or bool(SHELL.match(text))
@@ -288,14 +292,20 @@ def lookup(nodes):
             index.setdefault('/'.join(parts[i:]), []).append(rel)
         for i, _ in enumerate(rel.split('/')):
             named.setdefault('/'.join(rel.split('/')[i:]), []).append(rel)
+    data = {rel for rel in nodes if rel.lower().endswith(DATA)}
     links, tied = {}, set()
-    for rel, node in nodes.items():
+    for rel in nodes.keys() - data:
+        node = nodes[rel]
         for name in node['uses']:
             for key in (name, os.path.splitext(name)[0], name.replace('.', '/')):
                 tied.update((rel, other) for other in index.get(key, ()) if other != rel)
         tied.update((rel, other) for name in node['quotes'] for other in named.get(name, ()) if other != rel)
-    produced = {(other, rel) for rel, node in nodes.items() for name in node['writes'] for other in named.get(name, ())
+    produced = {(other, rel) for rel in nodes.keys() - data for name in nodes[rel]['writes'] for other in named.get(name, ())
                 if other != rel}
+    # A data file is never run, so the link points the other way: a file it names by its path is what a run checks it with.
+    produced |= {(os.path.normpath(os.path.join(top, name)), rel) for rel in data for top in ('', os.path.dirname(rel))
+                 for name in nodes[rel]['quotes'] + nodes[rel]['writes']}
+    produced = {(a, b) for a, b in produced if a in nodes and a != b}
     for a, b in tied | produced:
         links.setdefault(a, set()).add(b)
     users = {}

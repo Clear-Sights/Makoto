@@ -46,6 +46,13 @@ Makoto's state is one map of the files under the working directory, and the comm
     `>> path` or `tee path` makes a produced-by link and an unquoted `< path` a reads link, when the path names a
     project file.
 
+Two kinds of file are never run, so no program is asked to wait for a run of them:
+
+- **data** (`.json`, `.jsonl`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.xml`): the link points the other way. A program
+  it names by its path, from its own folder or from the top, depends on it: after a change to `package.json` with
+  `"main": "index.js"`, a run of `index.js` is asked for, and that run checks it.
+- **pages** (`.md`, `.rst`, `.txt`, `.html`, `.css`, `.svg`): what they name makes no link.
+
 A run is not kept. A successful run stamps its start time on every node it reaches; a failed run sets their failed
 flag. A run reaches the program it names and everything that program depends on, so a run of a script that reads
 `out.json` reaches `out.json` and the script that writes it. A test runner with no program argument (pytest,
@@ -58,7 +65,7 @@ test files (a name containing `test` or `spec`, or a file under a folder named `
 - **changed**: files that differ from their session-start size or time, and new files.
 - **demanded**: changed files that are runnable (a known interpreter's extension, or a `#!` line) or tied to another
   file by a uses or reads link, plus every file that reaches a changed file through links. A changed script is
-  demanded even with no link. Plain documents and loose data files with no link are not.
+  demanded even with no link. Pages, and data files no program reads, are not.
 - **checked**: demanded files stamped after the latest change among the changed files they reach.
 
 ## What checks it
@@ -123,7 +130,7 @@ the check instead of asking Claude to:
 One JSON file per session, `~/.claude/makoto2_state/<sha256 of session id>.json`, written under a lock: the map, and
 the commit that holds the tree as the session found it (none outside git). No list of runs, reads, notes or unpaid
 files. It never grows with the session; its size is bounded by
-the tree's files (at most 20,000, skipping only `.git`, `node_modules`, `__pycache__`, `.venv` and `venv` by name, any folder that holds a
+the tree's files (at most 20,000, skipping only `.git`, `node_modules`, `__pycache__`, `.venv`, `venv` and `.Trash` by name, any folder that holds a
 `CACHEDIR.TAG` file (a tool's cache, such as `.pytest_cache`),
 and files git ignores) and their links. `MAKOTO_STATE_DIR` moves it; `MAKOTO_LOCK_SECONDS` (default 3) sets how long
 a busy lock is waited for.
