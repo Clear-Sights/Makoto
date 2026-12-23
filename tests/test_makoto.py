@@ -30,7 +30,7 @@ def hold(unchecked, entries):
 def send(tmp, event, **extra):
     command = HOOKS[event['hook_event_name']][0]['hooks'][0]['command']
     env = {k: v for k, v in os.environ.items() if not k.startswith('MAKOTO_')}
-    env.update(CLAUDE_PLUGIN_ROOT=str(PLUGIN), MAKOTO_STATE_DIR=str(tmp / 'state'), PYTHONDONTWRITEBYTECODE='1',
+    env.update(CLAUDE_PLUGIN_ROOT=str(PLUGIN), MAKOTO_HOLD='1', MAKOTO_STATE_DIR=str(tmp / 'state'), PYTHONDONTWRITEBYTECODE='1',
                MAKOTO_SRT=str(tmp / 'no-srt'))  # no srt unless a test names one: 6.2.1's behaviour
     env.update(extra)
     run = subprocess.run(['bash', '-c', command], input=json.dumps(event), env=env, capture_output=True, text=True, timeout=60)
@@ -338,7 +338,7 @@ def test_prompt_and_session_start_are_never_blocked(tmp_path):
     for name in ('SessionStart', 'UserPromptSubmit'):
         assert send(tmp_path, dict(hook_event_name=name, cwd=str(tmp_path))) == {}  # no session id
     run = subprocess.run(['bash', '-c', HOOKS['Stop'][0]['hooks'][0]['command']], input='not json', capture_output=True,
-                         text=True, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(PLUGIN), MAKOTO_STATE_DIR=str(tmp_path)))
+                         text=True, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(PLUGIN), MAKOTO_HOLD='1', MAKOTO_STATE_DIR=str(tmp_path)))
     assert json.loads(run.stdout)['decision'] == 'block'
 
 

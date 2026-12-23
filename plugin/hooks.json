@@ -1,22 +1,11 @@
 {
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2",
+            "command": "python3 -S \"${CLAUDE_PLUGIN_ROOT}/makoto.py\"",
             "timeout": 10
           }
         ]
@@ -28,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2",
+            "command": "python3 -S \"${CLAUDE_PLUGIN_ROOT}/makoto.py\"",
             "timeout": 20
           }
         ]
@@ -40,7 +29,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2",
+            "command": "python3 -S \"${CLAUDE_PLUGIN_ROOT}/makoto.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$MAKOTO_HOLD\" ] || { cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2; }",
             "timeout": 10
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2",
+            "command": "[ -z \"$MAKOTO_HOLD\" ] || { cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2; }",
             "timeout": 20
           }
         ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2",
+            "command": "[ -z \"$MAKOTO_HOLD\" ] || { cd \"${CLAUDE_PLUGIN_ROOT}\" && python3 -m makoto2; }",
             "timeout": 20
           }
         ]
