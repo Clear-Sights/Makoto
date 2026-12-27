@@ -4,7 +4,6 @@ down a web address that stood in nothing it was shown. Otherwise it says nothing
 One hook event on stdin; at most one note on stdout. Kept for each session (and each helper in it): one small file for each file
 read, holding the lines that were shown and the file's modified time then. A file whose time moved is compared: lines that were shown
 and are gone are told once, unless the call that just ran is the one that changed them.
-With MAKOTO_HOLD set, 6.6's check runs instead (makoto2.py).
 """
 import hashlib
 import json
@@ -150,10 +149,6 @@ def note(event, state):
 
 
 def run():
-    if os.environ.get('MAKOTO_HOLD'):
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import makoto2
-        return makoto2.run()
     try:
         event = json.load(sys.stdin)
         said = note(event, os.path.expanduser(os.environ.get('MAKOTO_STATE_DIR', '~/.claude/makoto_state')))
