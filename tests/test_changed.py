@@ -103,6 +103,45 @@ def test_an_edit_of_a_file_something_else_changed_tells_only_the_rest(s):
     assert s.hook(**edit, tool_response={'originalFile': NEW}) == TOLD
 
 
+def test_a_line_it_told_is_watched_like_one_that_was_read(s):
+    s.read()
+    s.put('vals.py', NEW, 500)
+    assert s.bash() == TOLD
+    s.put('vals.py', NEW.replace('731', '900'), 400)
+    assert s.bash() == 'vals.py changed since you read it:\n- CODE = 731\n+ CODE = 900'
+
+
+@pytest.mark.parametrize('name', ['a b.py', 'app/[id]/page(1).tsx', 'c#/x.cs'])
+def test_a_path_with_a_space_or_a_bracket(s, name):
+    told = name + TOLD[len('vals.py'):]
+    s.put(name, OLD), s.read(name)
+    s.put(name, NEW, 500)
+    assert s.bash() == told
+    s.put(name, OLD), s.bash('cat "%s"' % name, OLD)
+    s.put(name, NEW, 400)
+    assert s.bash() == told
+
+
+def test_reading_a_part_again_tells_what_changed_outside_it(s):
+    s.read()
+    s.put('vals.py', "CODE = 731\nNAME = 'beta'\n", 500)
+    part = dict(tool_name='Read', tool_input={'file_path': str(s.cwd / 'vals.py'), 'offset': 1, 'limit': 1}, tool_response={'file': {'content': 'CODE = 731'}})
+    assert s.hook(**part) == "vals.py changed since you read it:\n- NAME = 'alpha'\n+ NAME = 'beta'"
+    silent(s, s.hook(**part))
+
+
+def test_silent_on_what_another_tool_wrote_for_it(s):
+    s.read()
+    s.put('vals.py', NEW, 0)
+    silent(s, s.hook(tool_name='mcp__files__write', tool_input={'path': str(s.cwd / 'vals.py'), 'text': NEW}, tool_response='ok'))
+
+
+def test_silent_where_a_line_was_only_pushed_down(s):
+    s.read()
+    s.put('vals.py', '# a long comment line\n' * 20000 + OLD, 500)
+    silent(s)
+
+
 def test_a_large_tree_and_answer_take_no_time(s):
     for i in range(300):
         s.put('src/pkg%d/m%d.py' % (i % 20, i), ''.join('value_%d_%d = 1\n' % (i, j) for j in range(300)))

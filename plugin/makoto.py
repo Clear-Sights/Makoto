@@ -1,5 +1,6 @@
-"""Makoto: says when a file changed since the session read it, with the lines that no longer hold, and when the session wrote
-down a web address that stood in nothing it was shown. Otherwise it says nothing.
+"""Makoto: says when a file changed since the session read it, with the lines that no longer hold; when the session wrote down a web
+address that stood in nothing it was shown; and when it ends on work it names as still to do, after its chat was shortened. Otherwise it
+says nothing.
 
 One hook event on stdin; at most one note on stdout. Kept for each session (and each helper in it): one small file for each file
 read, holding the lines that were shown and the file's modified time then. A file whose time moved is compared: lines that were shown
@@ -18,7 +19,11 @@ WIDE = 400     # characters of a line shown
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 ADDRESS = re.compile(r'https?://[\w-]+(?:\.[\w-]+)+(?::\d+)?/[^\s<>"\'`)\]}|\\,;]+')  # with a path: a bare site is known or not
 MADE_UP = re.compile(r'//(?:[\d.]+|[^/]*\bexample\.\w+|[^/]*\.(?:test|invalid|example|local|localhost))[:/]|[{$%]')  # meant as examples
-WHOLE = ('Read', 'Write')  # after these it knows all it was shown of the file
+CODE = re.compile(r'(?s)```.*?(?:```|\Z)|(?m:^\s*(?:>|\|).*$)')  # shown, not said: code, quotes, tables
+OPEN = re.compile(r"(?i)[^\w`]*(?:next(?: up)?(?:,| is| are|:| comes)|(?:the )?next step is|still to do|remaining work"
+                  r"|(?:(?:now|then|first),? )?(?:I'll|I will|I'm going to|let me(?! know))\b)")
+THEIRS = re.compile(r'(?i)\b(?:if|once|unless|until|you|your|wait\w*|background|tell|pick|choose|leave|keep)\b')  # the user's turn, something still runs, or no step
+LOOK = ('Edit', 'MultiEdit', 'Read', 'Grep', 'Glob')  # these change nothing, or only a part they give
 
 
 def strings(value):
@@ -27,11 +32,11 @@ def strings(value):
     return [t for v in value for t in strings(v)] if isinstance(value, list) else [value] if isinstance(value, str) else []
 
 
-def lines(path):
+def lines(path, most=MOST):
     """The file's lines that say something; None where there is no such text file."""
     try:
         with open(path, 'rb') as stream:
-            data = stream.read(MOST)
+            data = stream.read(most)
     except OSError:
         return None
     return None if b'\0' in data else [t for t in (x.strip() for x in data.decode('utf-8', 'replace').splitlines()) if len(t) > 3]
@@ -53,10 +58,10 @@ def keep(folder, path, shown, stamp):
 
 
 def change(gone, now, known):
-    """Each line that is gone, and under it the new line most like it."""
+    """Each line that is gone, with the new line most like it, if there is one."""
     from difflib import get_close_matches
     new = [x for x in dict.fromkeys(now) if x not in known]
-    return ''.join('\n- %s%s' % (line[:WIDE], ''.join('\n+ ' + x[:WIDE] for x in get_close_matches(line, new, 1))) for line in gone)
+    return [(line, *get_close_matches(line, new, 1)) for line in gone]
 
 
 def shown_in(row, held):
@@ -87,7 +92,35 @@ def unsourced(event):
     return sorted(left)
 
 
+def cut(path):
+    """Whether the chat was shortened since anyone, the user or this notice, last spoke to it."""
+    short = False
+    with open(path, encoding='utf-8') as rows:
+        for row in rows:
+            if 'compact_boundary' in row or 'hook_additional_context' in row or '"user"' in row:
+                row = json.loads(row)
+                given, told = (row.get('message') or {}).get('content'), row.get('attachment') or {}
+                asked = row.get('type') == 'user' and not row.get('isCompactSummary') and 'tool_result' not in str(given)[:200]
+                if row.get('subtype') == 'compact_boundary':
+                    short = True
+                elif asked or told.get('type') == 'hook_additional_context' and told.get('hookEvent') == 'Stop':
+                    short = False
+    return short
+
+
+def undone(event):
+    """The end of the answer from where it names work still to do: said and stopped, in a chat that was shortened on the way."""
+    last = [t for t in re.split(r'(?<=[.!?:])\s+|\n+', CODE.sub(' ', event.get('last_assistant_message') or '')) if re.search(r'\w', t)][-5:]
+    for at, part in enumerate(last if not any('?' in t for t in last) else ()):
+        if OPEN.match(part) and not THEIRS.search(' '.join(last[at:])):
+            return '' if event.get('background_tasks') or not cut(event['transcript_path']) else (
+                'You stopped with this undone: "%s" The chat was shortened since the request. Go on if the request covers it.' % ' '.join(last[at:])[:WIDE])
+    return ''
+
+
 def note(event, state):
+    if event.get('hook_event_name') == 'Stop':
+        return undone(event)
     tool, cwd = event.get('tool_name'), event.get('cwd') or os.getcwd()
     given = '\n'.join(strings(event.get('tool_input')))
     began = time.time_ns() - int((event.get('duration_ms') or 0) + 100) * 1000000
@@ -96,6 +129,12 @@ def note(event, state):
         if re.fullmatch('[0-9a-f]{32}', old.name) and old.stat().st_mtime < time.time() - 30 * 86400:
             import shutil  # only here: a tenth of a call's time
             shutil.rmtree(old.path, ignore_errors=True)
+    answer = '' if tool in EDITS else '\n'.join(
+        strings(event.get('tool_response') or event.get('error')))[:MOST]
+    seen = {x.strip() for text in (given, answer) for x in text.splitlines()}
+    seen |= {re.sub(r'^(\S*?[:-])?\d+[:\t-]', '', x).strip() for x in seen}
+    whole = strings(event.get('tool_input'))
+    part = tool == 'Read' and ('offset' in event['tool_input'] or 'limit' in event['tool_input'])
     kept, said, ran, room = {}, [], [], TOLD
     for name in os.listdir(folder) if os.path.isdir(folder) else ():
         try:
@@ -105,31 +144,34 @@ def note(event, state):
             continue
         at = moved(path)
         if at != stamp:
-            now = lines(path)
+            now = lines(path, 16 * MOST)  # what was shown may stand further down now
             still = set(now or ())
             replaced = [x.strip() for x in given.splitlines()] if tool in ('Edit', 'MultiEdit') else []  # its own part of an edited file
             gone = [x for x in shown if x not in still and not any(r and r in x for r in replaced)]
             here = os.path.relpath(path, cwd) if path.startswith(cwd + os.sep) else path
             during = at >= began
             named = os.path.basename(path) in given or not at and os.path.basename(os.path.dirname(path)) in given
-            if not gone or named and (tool in WHOLE or tool == 'Bash' and (during or not at or not event.get('duration_ms'))):
-                pass  # nothing it was shown is gone, or this call is the one that changed it
+            told = change(gone, lines(path) or (), set(shown)) if gone and now is not None and len(gone) <= room else []
+            if part and named:  # it has just seen this part as it is now
+                gone = [x for x, *new in told if not set(new) & seen] if told else gone
+                told = [x for x in told if x[0] in gone]
+            wrote = tool == 'Bash' or tool not in LOOK and path in {os.path.normpath(os.path.join(cwd, w)) for w in whole if '\0' not in w}
+            if not gone or named and (tool == 'Write' or tool == 'Read' and not part or wrote and (during or not at or not event.get('duration_ms'))):
+                told = []  # nothing it was shown is gone, or this call is the one that read or changed it
             elif now is None:
                 said.append('%s is gone since you read it.' % here)
             elif during and tool == 'Bash':
                 ran.append(here)
+                told = []
             else:
-                said.append('%s changed since you read it%s' % (here, ':' + change(gone, now, set(shown)) if len(gone) <= room else ': read it again.'))
+                said.append('%s changed since you read it:%s' % (here, ''.join('\n%s %s' % (sign, x[:WIDE]) for pair in told for sign, x in zip('-+', pair)) or ' read it again.'))
                 room -= len(gone)
-            shown = [x for x in shown if x in still]
+            shown = [x for x in shown if x in still] + [x for _, *new in told for x in new]  # the note showed the new line
             keep(folder, path, shown, at)
         kept[path] = shown
-    answer = '' if tool in EDITS else '\n'.join(
-        strings(event.get('tool_response') or event.get('error')))[:MOST]
-    seen = {x.strip() for text in (given, answer) for x in text.splitlines()}
-    seen |= {re.sub(r'^(\S*?[:-])?\d+[:\t-]', '', x).strip() for x in seen}
     word = re.compile(r'[\w.~/@+-]*\w')
-    asked = {os.path.expanduser(w) for w in word.findall(given)} if tool else set()
+    whole += [a or b for a, b in re.findall(r'"([^"\n]+)"|\'([^\'\n]+)\'', given)]  # a path may hold a space
+    asked = {os.path.expanduser(w) for w in word.findall(given) + [w for w in whole if len(w) < 1024 and '\0' not in w]} if tool else set()
     names = asked | {w for w in word.findall(answer) if tool and ('/' in w or '.' in w)}
     places = [cwd] + [p for p in (os.path.join(cwd, w) for w in asked) if os.path.isdir(p)]
     for path in {os.path.normpath(os.path.join(p, w)) for w in names for p in places}:

@@ -1,7 +1,7 @@
 {
   "name": "makoto",
-  "description": "Tells Claude when a file changed since it read it, with the lines that no longer hold, and when it wrote down a web address nothing gave it. Silent the rest of the time.",
-  "version": "6.7.0",
+  "description": "Tells Claude when a file changed since it read it, when it wrote a web address nothing gave it into a file, and when it stopped on a step it had just named after its chat was shortened. Silent the rest of the time.",
+  "version": "6.8.0",
   "author": {
     "name": "Clear-Sights"
   },
