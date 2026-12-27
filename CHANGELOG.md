@@ -1,5 +1,16 @@
 # Changelog
 
+## 6.8.1, 27 December 2026
+
+Five faults in the note on a changed file:
+
+- It is told too when the next file Claude reads or changes only has a like name: `tests/test_utils.py` after `utils.py`, or another
+  folder's `__init__.py`.
+- It is told too when Claude's next edit is in another file and its text happens to stand inside the changed line.
+- A file that is no text any more is called changed, not gone.
+- Where an output was too long and Claude was only shown its start, the rest no longer counts as read.
+- A line that stood in the file before, but wasn't shown, is no longer given as the new one.
+
 ## 6.8.0, 27 December 2026
 
 The note on a changed file had gaps:

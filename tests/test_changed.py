@@ -130,6 +130,30 @@ def test_reading_a_part_again_tells_what_changed_outside_it(s):
     silent(s, s.hook(**part))
 
 
+@pytest.mark.parametrize('call', [
+    dict(tool_name='Read', tool_input={'file_path': 'tests/test_vals.py'}, tool_response={'file': {'content': 'import vals'}}),
+    dict(tool_name='Read', tool_input={'file_path': 'b/vals.py'}, tool_response={'file': {'content': 'other = 1'}}),
+    dict(tool_name='Bash', tool_input={'command': 'sed -i s/1/2/ b/vals.py'}, tool_response={'stdout': ''}),
+    dict(tool_name='Edit', tool_input={'file_path': 'b/vals.py', 'old_string': '', 'new_string': 'CODE\n=\n58\n'}, tool_response={})])
+def test_a_call_on_another_file_hides_no_change(s, call):
+    """Neither a like name nor lines that stand inside the changed one make a change its own."""
+    s.put('tests/test_vals.py', 'import vals\n'), s.put('b/vals.py', 'other = 1\n')
+    s.read()
+    s.put('vals.py', NEW, 500)
+    if 'file_path' in (given := dict(call['tool_input'])):
+        given['file_path'] = str(s.cwd / given['file_path'])
+    assert s.hook(**{**call, 'tool_input': given}) == TOLD
+
+
+@pytest.mark.parametrize('new, own', [(')\n', True), ('', True), ('CODE = 58\n', True), ('zebra = 1\n', True), ('zebra = 1\n', False)])
+def test_an_edit_hides_what_it_changed_and_nothing_else(s, new, own):
+    text = OLD + 'last = (1)\n'
+    s.put('vals.py', text), s.read()
+    s.put('vals.py', (text if own else text.replace('58', '731')).replace('last = (1)\n', new), 0)
+    given = {'file_path': str(s.cwd / 'vals.py'), 'old_string': 'last = (1)\n', 'new_string': new}
+    assert s.hook(tool_name='Edit', tool_input=given, tool_response={}) == ('' if own else TOLD)
+
+
 def test_silent_on_what_another_tool_wrote_for_it(s):
     s.read()
     s.put('vals.py', NEW, 0)
@@ -160,6 +184,13 @@ def test_a_file_that_is_gone(s):
     assert s.bash() == ''
 
 
+def test_a_file_that_is_no_text_any_more_is_not_called_gone(s):
+    s.read()
+    (s.cwd / 'vals.py').write_bytes(b'\0\1')
+    os.utime(s.cwd / 'vals.py', (1, 1))
+    assert s.bash() == 'vals.py changed since you read it: read it again.'
+
+
 def test_a_command_that_names_no_file_gets_the_names_only(s):
     s.read()
     s.put('vals.py', NEW, 0)
@@ -188,6 +219,21 @@ def test_silent_where_what_was_read_still_stands(s):
     s.bash('head -1 vals.py', 'CODE = 58\n')
     s.put('vals.py', "CODE = 58\nNAME = 'beta'\nMORE = 1\n", 500)  # the line it was not shown changed, and one is new
     silent(s)
+
+
+def test_silent_on_what_a_long_output_did_not_show(s):
+    s.put('long.py', ''.join('value_%d = 1\n' % i for i in range(4000)))
+    s.hook(tool_name='Bash', tool_input={'command': 'cat long.py'}, tool_response={'stdout': (s.cwd / 'long.py').read_text(), 'persistedOutputPath': '/x'})
+    s.put('long.py', ''.join('value_%d = %d\n' % (i, i < 3000) for i in range(4000)), 600)
+    assert s.bash() == ''
+    s.put('long.py', ''.join('value_%d = %d\n' % (i, i > 0) for i in range(4000)), 500)
+    assert s.bash() == 'long.py changed since you read it:\n- value_0 = 1\n+ value_0 = 0'
+
+
+def test_a_line_that_stood_there_before_is_not_called_new(s):
+    s.put('vals.py', OLD + 'CODE = 59\n'), s.bash('head -1 vals.py', 'CODE = 58\n')
+    s.put('vals.py', "NAME = 'alpha'\nCODE = 59\n", 500)
+    assert s.bash() == 'vals.py changed since you read it:\n- CODE = 58'
 
 
 def test_silent_on_a_touched_file(s):

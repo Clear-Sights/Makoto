@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+import zlib
 
 MOST = 262144  # bytes of a file or an output looked at
 TOLD = 10      # changed lines one note shows; past that it only names the file
@@ -32,14 +33,30 @@ def strings(value):
     return [t for v in value for t in strings(v)] if isinstance(value, list) else [value] if isinstance(value, str) else []
 
 
-def lines(path, most=MOST):
-    """The file's lines that say something; None where there is no such text file."""
+def body(path, most=MOST):
+    """The file's text; None where there is no such text file."""
     try:
         with open(path, 'rb') as stream:
             data = stream.read(most)
     except OSError:
         return None
-    return None if b'\0' in data else [t for t in (x.strip() for x in data.decode('utf-8', 'replace').splitlines()) if len(t) > 3]
+    return None if b'\0' in data else data.decode('utf-8', 'replace')
+
+
+def lines(text):
+    """Its lines that say something; None for None."""
+    return None if text is None else [t for t in (x.strip() for x in text.splitlines()) if len(t) > 3]
+
+
+def before(text, given):
+    """The lines TEXT held before the edit GIVEN: what it put in is put back as it was, at each place where it may have been put."""
+    old, new, at, held = str(given.get('old_string') or ''), str(given.get('new_string') or ''), -1, set()
+    for _ in range(20 if new else 0):
+        at = text.find(new, at + 1)
+        if at < 0:
+            break
+        held.update(lines(text[:at] + old + text[at + len(new):]))
+    return held | set(lines(text.replace(new, old))) if held else held
 
 
 def moved(path):
@@ -49,18 +66,19 @@ def moved(path):
         return 0
 
 
-def keep(folder, path, shown, stamp):
+def keep(folder, path, shown, stamp, held=()):
+    """What the session was shown of a file, and a mark of each other line HELD by it then: so a line is called new only where it is."""
     os.makedirs(folder, mode=0o700, exist_ok=True)
     place = os.path.join(folder, hashlib.sha256(path.encode()).hexdigest()[:32])
     with open('%s.%d' % (place, os.getpid()), 'w', encoding='utf-8') as stream:
-        json.dump([path, stamp, shown], stream)
+        json.dump([path, stamp, shown, sorted({zlib.crc32(x.encode()) for x in held} - {zlib.crc32(x.encode()) for x in shown})], stream)
     os.replace(stream.name, place)
 
 
-def change(gone, now, known):
-    """Each line that is gone, with the new line most like it, if there is one."""
+def change(gone, now, known, rest):
+    """Each line that is gone, with the line new since then that is most like it, if there is one."""
     from difflib import get_close_matches
-    new = [x for x in dict.fromkeys(now) if x not in known]
+    new = [x for x in dict.fromkeys(now) if x not in known and zlib.crc32(x.encode()) not in rest]
     return [(line, *get_close_matches(line, new, 1)) for line in gone]
 
 
@@ -131,34 +149,44 @@ def note(event, state):
             shutil.rmtree(old.path, ignore_errors=True)
     answer = '' if tool in EDITS else '\n'.join(
         strings(event.get('tool_response') or event.get('error')))[:MOST]
+    if isinstance(event.get('tool_response'), dict) and event['tool_response'].get('persistedOutputPath'):
+        answer = answer[:2000]  # too long an output: Claude is shown its start and where the rest was put
     seen = {x.strip() for text in (given, answer) for x in text.splitlines()}
     seen |= {re.sub(r'^(\S*?[:-])?\d+[:\t-]', '', x).strip() for x in seen}
     whole = strings(event.get('tool_input'))
+    exact = [w for w in whole if tool != 'Bash' and len(w) < 1024 and '\0' not in w]  # a prompt that speaks of a file changes none
+    word = re.compile(r'[\w.~/@+-]*\w')
+    whole += [a or b for a, b in re.findall(r'"([^"\n]+)"|\'([^\'\n]+)\'', given)]  # a path may hold a space
+    asked = {os.path.expanduser(w) for w in word.findall(given) + [w for w in whole if len(w) < 1024 and '\0' not in w]} if tool else set()
+    places = [cwd] + [p for p in (os.path.join(cwd, w) for w in asked) if os.path.isdir(p)]
+    leads = {w: {os.path.normpath(os.path.join(p, w)) for p in places} for w in exact or asked}
+    meant = set().union(*leads.values())  # the files and folders the call names
+    lost = {os.path.basename(w) for w, to in leads.items() if tool == 'Bash' and not any(map(os.path.exists, to))}  # a command may name one from a folder of its own
     part = tool == 'Read' and ('offset' in event['tool_input'] or 'limit' in event['tool_input'])
     kept, said, ran, room = {}, [], [], TOLD
     for name in os.listdir(folder) if os.path.isdir(folder) else ():
         try:
             with open(os.path.join(folder, name), encoding='utf-8') as stream:
-                path, stamp, shown = json.load(stream)
+                path, stamp, shown, rest = json.load(stream)
         except (OSError, ValueError):
             continue
         at = moved(path)
         if at != stamp:
-            now = lines(path, 16 * MOST)  # what was shown may stand further down now
-            still = set(now or ())
-            replaced = [x.strip() for x in given.splitlines()] if tool in ('Edit', 'MultiEdit') else []  # its own part of an edited file
-            gone = [x for x in shown if x not in still and not any(r and r in x for r in replaced)]
+            text = body(path, 16 * MOST)  # what was shown may stand further down now
+            now, still = lines(text), set(lines(text) or ())
             here = os.path.relpath(path, cwd) if path.startswith(cwd + os.sep) else path
             during = at >= began
-            named = os.path.basename(path) in given or not at and os.path.basename(os.path.dirname(path)) in given
-            told = change(gone, lines(path) or (), set(shown)) if gone and now is not None and len(gone) <= room else []
+            named = path in meant or os.path.basename(path) in lost or not at and any(path.startswith(m + os.sep) for m in meant)
+            own = before(text, event['tool_input']) if tool == 'Edit' and named and text else set()
+            cut = [x.strip() for x in given.splitlines()] if tool in ('Edit', 'MultiEdit') and named and not own else []  # the edit left nothing to undo
+            gone = [x for x in shown if x not in still | own and not any(c and c in x for c in cut)]
+            told = change(gone, lines(body(path)) or (), set(shown), set(rest)) if gone and now is not None and len(gone) <= room else []
             if part and named:  # it has just seen this part as it is now
                 gone = [x for x, *new in told if not set(new) & seen] if told else gone
                 told = [x for x in told if x[0] in gone]
-            wrote = tool == 'Bash' or tool not in LOOK and path in {os.path.normpath(os.path.join(cwd, w)) for w in whole if '\0' not in w}
-            if not gone or named and (tool == 'Write' or tool == 'Read' and not part or wrote and (during or not at or not event.get('duration_ms'))):
+            if not gone or named and (tool == 'Write' or tool == 'Read' and not part or tool not in LOOK and (during or not at or not event.get('duration_ms'))):
                 told = []  # nothing it was shown is gone, or this call is the one that read or changed it
-            elif now is None:
+            elif not at:
                 said.append('%s is gone since you read it.' % here)
             elif during and tool == 'Bash':
                 ran.append(here)
@@ -167,20 +195,17 @@ def note(event, state):
                 said.append('%s changed since you read it:%s' % (here, ''.join('\n%s %s' % (sign, x[:WIDE]) for pair in told for sign, x in zip('-+', pair)) or ' read it again.'))
                 room -= len(gone)
             shown = [x for x in shown if x in still] + [x for _, *new in told for x in new]  # the note showed the new line
-            keep(folder, path, shown, at)
+            keep(folder, path, shown, at, now or ())
         kept[path] = shown
-    word = re.compile(r'[\w.~/@+-]*\w')
-    whole += [a or b for a, b in re.findall(r'"([^"\n]+)"|\'([^\'\n]+)\'', given)]  # a path may hold a space
-    asked = {os.path.expanduser(w) for w in word.findall(given) + [w for w in whole if len(w) < 1024 and '\0' not in w]} if tool else set()
     names = asked | {w for w in word.findall(answer) if tool and ('/' in w or '.' in w)}
-    places = [cwd] + [p for p in (os.path.join(cwd, w) for w in asked) if os.path.isdir(p)]
     for path in {os.path.normpath(os.path.join(p, w)) for w in names for p in places}:
         if os.path.isfile(path):
             stamp, shown = moved(path), kept.get(path, [])
             had = set(shown)
-            fresh = [x for x in dict.fromkeys(lines(path) or ()) if x in seen and x not in had]
+            held = lines(body(path)) or ()
+            fresh = [x for x in dict.fromkeys(held) if x in seen and x not in had]
             if fresh:
-                keep(folder, path, shown + fresh, stamp)
+                keep(folder, path, shown + fresh, stamp, held)
     try:
         made = unsourced(event)
     except (OSError, ValueError, KeyError):

@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "makoto",
-      "version": "6.8.0",
+      "version": "6.8.1",
       "source": "./plugin",
       "description": "Tells Claude when a file changed since it read it, when it wrote a web address nothing gave it into a file, and when it stopped on a step it had just named after its chat was shortened. Silent the rest of the time.",
       "category": "workflow",
